@@ -890,15 +890,9 @@ so the panel stays a grid and the export stays small, not for storage reasons.
   translation table. Buttons: **Rotate**, **Use whole photo**, **Crop**, **Cancel**.
   Crop yields `getCroppedCanvas({maxWidth: 1600})` → `toDataURL("image/jpeg", 0.82)`;
   "whole" falls through to the ordinary downscale path; Cancel skips that file.
-  Several picked files queue one dialog each. A shot from the in-page camera goes
-  through the same step: the frame is already a canvas, so it is handed over as a
-  blob and the whole frame stays the fallback. While a shot is being cropped the
-  camera dialog keeps the stream alive but marks itself `is-cropping`, which dims
-  its shutter/status strip and makes it inert — a top-layer dialog paints above the
-  crop dialog's backdrop, so without that the camera controls would look live
-  underneath. Without Cropper.js, or without `<dialog>`, no dialog appears and every
-  photo takes the old path, so the crop step is pure enhancement (`connect-src` must
-  allow `blob:` for Cropper's EXIF read).
+  Several picked files queue one dialog each. Without Cropper.js, or without
+  `<dialog>`, no dialog appears and every photo takes the old path, so the crop step
+  is pure enhancement (`connect-src` must allow `blob:` for Cropper's EXIF read).
   Several files may be picked at once (`multiple`), and picking again adds more:
   each file becomes its own `photo_data` field, the file input is cleared (`value = ""`)
   so the originals never travel next to their downscaled copies, and a thumbnail is
@@ -956,19 +950,11 @@ so the panel stays a grid and the export stays small, not for storage reasons.
   `multiple`. Same pipeline for both (crop, downscale, preview, `photo_data`), no new
   dependency, and without JS they still post. `[Take photo]` is hidden on
   `(hover: hover) and (pointer: fine)` screens, where it would be a second file picker.
-- **In-page camera.** With JS, a secure context and `getUserMedia`, `[Take photo]`
-  opens a full-screen `<dialog class="camera">` instead of the camera app: the rear
-  camera streams at ~1280×960, `[Take picture]` draws the frame at `MAX_EDGE`
-  (1200 px) as JPEG 0.75 (~150 KB), adds it as a `photo_data` field with a preview,
-  and stays open for the next shot (counter "n of 8", no crop step); `[Done]` stops
-  the stream. Any failure to get a stream (denied, no camera, busy) closes the dialog
-  and opens the native `capture` input, which needs no browser permission; the
-  button remembers that for the rest of the page.
-- **Taking a photo back out.** Every photo not uploaded yet — shot or picked — shows
-  as a tile with a `[Remove]` button, in the form's preview row and, for shots, in
-  the camera's strip too. Removing drops its `photo_data` field and every tile of it
-  and frees its slot in the 8; nothing is on the server yet, so there is no request
-  and no confirmation. Uploaded photos keep their `[Delete photo]` form.
+  Both delegate to the phone's own camera/gallery apps: there is no in-page camera.
+- **Taking a photo back out.** Every photo not uploaded yet shows as a tile with a
+  `[Remove]` button in the form's preview row. Removing drops its `photo_data` field
+  and its tile and frees its slot in the 8; nothing is on the server yet, so there is
+  no request and no confirmation. Uploaded photos keep their `[Delete photo]` form.
 - **Who can see it.** `GET /photo/:code/:photo` is a member route, like every other
   write. Anonymous visitors never get a photo URL, so a photographed serial number
   cannot leak through the public view. Images are sent with

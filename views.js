@@ -310,7 +310,7 @@ ${csrfField(c)}
 )}
 </ul>`
   : html`<p class="hint">${t("photo.none")}</p>`}
-<form method="post" action="/r/${code.toLowerCase()}/photo" enctype="multipart/form-data" data-photo-add>
+<form method="post" action="/r/${code.toLowerCase()}/photo" enctype="multipart/form-data">
 ${csrfField(c)}
 <label for="photo-file">${photos.length ? t("photo.add_more") : t("photo.add")}</label>
 ${photoPickers(c, "photo-file", Math.max(0, MAX_PHOTOS - photos.length))}
@@ -334,25 +334,7 @@ function photoPickers(c, id, room = MAX_PHOTOS) {
   return html`<div class="photo-pick">
 <label class="button primary photo-camera"><input class="sr-only" name="photo" type="file" accept="image/*" capture="environment" data-room="${room}">${t("photo.take")}</label>
 <label class="button photo-files"><input class="sr-only" id="${id}" name="photo" type="file" accept="image/jpeg,image/png,image/webp" multiple data-room="${room}">${t("photo.choose")}</label>
-</div>
-${cameraTemplate(c)}`;
-}
-
-/** The in-page camera (§8.8): cloned by app.js when "Take photo" can open the camera
- *  itself (secure context + getUserMedia); otherwise the native capture input runs. */
-function cameraTemplate(c) {
-  const { t } = c;
-  return html`<template data-camera-template data-msg-count="${t("camera.count")}">
-<dialog class="camera">
-<div class="camera-stage"><video data-camera-video playsinline muted autoplay></video><div class="camera-flash" data-camera-flash></div></div>
-<p class="camera-status" data-camera-status aria-live="polite"></p>
-<div class="camera-shots" data-camera-shots data-msg-remove="${t("photo.remove")}"></div>
-<div class="camera-actions">
-<button type="button" class="primary camera-shutter" data-camera-shutter disabled>${t("camera.shutter")}</button>
-<button type="button" data-camera-done>${t("camera.done")}</button>
-</div>
-</dialog>
-</template>`;
+</div>`;
 }
 
 /** The sticker for this item's current code (§8.3): QR + text + SVG download. */
