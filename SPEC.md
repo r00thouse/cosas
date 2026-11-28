@@ -55,7 +55,7 @@ so that an implementer can build it without making design decisions of their own
 | HTTP | Plain HTTP, `0.0.0.0:8080`. TLS is terminated by the operator's nginx. |
 | Rendering | Server-rendered HTML strings. One `html` tagged-template helper. |
 | CSS | One static `public/app.css` (~150 lines), no build step. |
-| JS in the browser | One static `public/app.js`, only for: language switcher, `+1`/`−1` qty buttons (fetch), copy-to-clipboard. Pages work without it. |
+| JS in the browser | One static `public/app.js`, only for: language switcher, `+1`/`−1` qty buttons (fetch), copy-to-clipboard, photo downscaling/cropping and the leave-guard that keeps a staged photo from being lost (§8.8), and the service worker. Pages work without it. |
 | i18n | One `i18n.js` object of key→{en,es}. No library. Copy conventions in §9.3 are binding. |
 | Migrations | `db/migrations/NNN_name.js` (exports `up(db)`) applied in numeric order under `PRAGMA user_version`; the runner wraps each in BEGIN/COMMIT (§6.2). No migration library. |
 
@@ -955,6 +955,16 @@ so the panel stays a grid and the export stays small, not for storage reasons.
   `[Remove]` button in the form's preview row. Removing drops its `photo_data` field
   and its tile and frees its slot in the 8; nothing is on the server yet, so there is
   no request and no confirmation. Uploaded photos keep their `[Delete photo]` form.
+- **Not losing a staged photo.** A photo that has been picked but not uploaded exists
+  only in that page (`photo_data` in the form, §8.8 two paths), so any navigation —
+  a link, the back button, a reload, a closed tab — deletes it without a trace. While
+  a form still holds an unsubmitted `photo_data` field, `beforeunload` is prevented
+  (`ev.preventDefault()` plus a non-empty `ev.returnValue`, which is what Chromium 83
+  checks), so the browser asks its own "leave site?" question before throwing the photo
+  away. The wording is the browser's, not ours, so no key in §9.2 belongs to it. A
+  form that was submitted stops counting, or the guard would sit in the way of its own
+  navigation. Without JavaScript there is no guard — and none is needed, because
+  without it the picked file posts with the form instead of being staged.
 - **Who can see it.** `GET /photo/:code/:photo` is a member route, like every other
   write. Anonymous visitors never get a photo URL, so a photographed serial number
   cannot leak through the public view. Images are sent with
@@ -1552,6 +1562,12 @@ Environment: `./dev.sh` (starts the app with `node --watch` and the mock IdP on
     quarter turn. Escape closes with the same effect as Cancel. On a phone the same
     dialog must be reachable with a thumb, with the page dimmed and not scrollable
     behind it.
+32. **Staged photo is not lost silently**: pick a photo on the register form (do not
+    submit) and click any link, the back button, or reload — the browser asks
+    whether to leave ("leave site?" / "¿Abandonar el sitio?"), and `[Cancel]` keeps
+    the page with the tile still there and its `photo_data` field intact. Now press
+    `[Register]`: the form submits with no question asked. Same on the item page's
+    upload panel. With a preview row empty (no tile) no page asks anything.
 
 ---
 
@@ -1612,3 +1628,4 @@ app bootable.
 | Q25 | Friendly domain only; text fallback under QR | no second vhost |
 | Q31 | Codes carry 50 random bits; no sequence, no counter, sheets are not reproducible | a printed `2J00-0002` told the world the sheet size and the order; randomness costs nothing and removes the counter to keep in sync |
 | Q32 | 50 × 25 mm stickers, 4 × 11 = 44 per A4; print CSS shows nothing but stickers | 21-up wasted half a page per hundred; Ctrl+P is the only print path the operator wants |
+| Q35 | A staged photo arms `beforeunload`; the browser's own dialog asks before it is lost | the field only exists in that page, so a link, the back button or a reload deletes the picture with nothing to show for it. Our own confirm markup cannot do this (it needs a server round trip and the photo is already gone), and a custom sentence would be a new §9.2 key the browser then overrides anyway |

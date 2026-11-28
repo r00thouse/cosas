@@ -1,5 +1,6 @@
 // The only always-loaded browser script (SPEC.md §5.2): print button, the qty +1/−1
-// buttons (fetch), photo downscaling and the service worker of the PWA. Every page works without it: the same controls are real forms,
+// buttons (fetch), photo downscaling, the guard that keeps a staged photo from being
+// lost to a navigation, and the service worker of the PWA. Every page works without it: the same controls are real forms,
 // the code is printed as text under every QR, and uploads go as they are.
 (function () {
   "use strict";
@@ -331,6 +332,38 @@
     }
   }
 
+  // §8.8: a staged photo lives in this page only — its `photo_data` field travels
+  // with the form and nothing is on the server yet — so any navigation (a link, the
+  // back button, a reload, a closed tab) throws it away. Ask the browser to confirm
+  // first while a form still holds one. The dialog's wording belongs to the browser,
+  // so no string of ours goes in it; the guard only has to say "there is unsaved work".
+  function wireUnsavedPhotos() {
+    // Forms whose submit went through: their photos are on their way to the server,
+    // so they must not hold up the navigation that submit just started.
+    var sent = [];
+
+    function staged() {
+      var fields = document.querySelectorAll('input[name="photo_data"]');
+      for (var i = 0; i < fields.length; i++) {
+        if (sent.indexOf(fields[i].form) < 0) return true;
+      }
+      return false;
+    }
+
+    window.addEventListener("beforeunload", function (ev) {
+      if (!staged()) return;
+      // Both calls: preventDefault() is the standard signal, and a non-empty
+      // returnValue is what the 83-era Chrome, Safari and Edge actually look at.
+      ev.preventDefault();
+      ev.returnValue = "photos not uploaded yet";
+    });
+
+    document.addEventListener("submit", function (ev) {
+      var form = ev.target;
+      if (form && sent.indexOf(form) < 0) sent.push(form);
+    });
+  }
+
   // §8.2: the category and location fields suggest the values already in use. The
   // <datalist> stays in the markup for browsers without JS; this list is the same
   // data, but tappable on a phone, where the native datalist is hard to hit.
@@ -456,6 +489,7 @@
   wireQty();
   wireCopy();
   wirePhoto();
+  wireUnsavedPhotos();
   wireCombo();
   wireRadioChips();
 })();

@@ -194,6 +194,13 @@ bug report can just say "12.7 fails".
     thumb. Do it again from **Take photo**: the shutter opens the same crop dialog
     over the camera, and the camera's own buttons are dimmed and inert while it is
     up. Without JavaScript there is no dialog and the file posts as-is.
+21. **Staged photo is not lost silently** (12.32) — on the register form, pick a photo
+    and **do not submit**. Click a link in the header: the browser asks whether to
+    leave. `[Cancel]` keeps the page, the tile and its `photo_data` field are still
+    there, and submitting afterwards sends it with no question. Try it once more with
+    the back button and once with a reload. Repeat on an item's upload panel. With an
+    empty preview row nothing asks — and with JavaScript off nothing asks either,
+    because the picked file posts instead of being staged.
 
 ### 4.3 Layer 3 — the production shape
 
@@ -208,7 +215,7 @@ Only worth doing before putting the app on the real server:
    fail until the Kanidm client (§10.1 of the spec) exists — that failure is the
    correct result of this layer.
 
-Request-flow checks for these are §12 items 5, 15 (with nginx), 19 and 20.
+Request-flow checks for these are §12 items 5, 15 (with nginx), 19, 20 and 32.
 
 ### 4.4 Checking the scanner without a phone
 
