@@ -292,8 +292,10 @@ ${photos.map((p) =>
 ${csrfField(c)}
 <label class="button photo-replace-pick" for="photo-replace-${p.id}">${t("photo.replace")}</label>
 <input class="sr-only" id="photo-replace-${p.id}" name="photo" type="file" accept="image/jpeg,image/png,image/webp" data-room="1">
+<div class="photo-queue" data-photo-queue>
 <div class="photo-preview-row" data-photo-previews data-msg-remove="${t("photo.remove")}"></div>
 <button class="primary" type="submit">${t("photo.upload")}</button>
+</div>
 </form>
 <form method="post" action="/r/${code.toLowerCase()}/photo/${p.id}/delete">
 ${csrfField(c)}
@@ -314,9 +316,11 @@ ${csrfField(c)}
 ${csrfField(c)}
 <label for="photo-file">${photos.length ? t("photo.add_more") : t("photo.add")}</label>
 ${photoPickers(c, "photo-file", Math.max(0, MAX_PHOTOS - photos.length))}
+<div class="photo-queue" data-photo-queue>
 <div class="photo-preview-row" data-photo-previews data-msg-remove="${t("photo.remove")}"></div>
 <p class="hint">${t("photo.hint")}</p>
 <button class="primary" type="submit">${t("photo.upload")}</button>
+</div>
 </form>
 ${cropTemplate(c)}
 </section>`;

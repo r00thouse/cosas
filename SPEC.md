@@ -905,6 +905,11 @@ so the panel stays a grid and the export stays small, not for storage reasons.
   pickers carry `data-room` (the slots left) so `app.js` trims a too-large pick
   before it posts. The body cap is 24 MB (`server.js` `MAX_BODY`)
   and every file is checked against `MAX_PHOTO` (8 MB).
+- **An empty queue has no Upload.** The `[Upload]` button, its size hint and the
+  preview row live in a `.photo-queue` wrapper. `app.js` adds `js` to it and mirrors
+  `has-photos` from the staged `photo_data` fields, so with an empty queue only the
+  pickers show — nothing to send, nothing to press. Without JS the `js` class never
+  lands and the plain file input posts as before.
 - **A row without its file is loud.** The row is the source of truth, so a missing
   file is still a 404 (§8.8 `GET /photo`), but it is no longer silent: serving it
   logs `photo.missing` with the item code, photo id, file name and the errno

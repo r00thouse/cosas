@@ -109,10 +109,31 @@
    * request and no confirmation.
    */
   function attachPhoto(form, data) {
-    var entry = { hidden: addHidden(form, data), tiles: [] };
+    var entry = { form: form, hidden: addHidden(form, data), tiles: [] };
     var box = form.querySelector("[data-photo-previews]");
     if (box) entry.tiles.push(photoTile(box, data, entry));
+    syncQueue(form);
     return entry;
+  }
+
+  // §8.8: an empty upload queue has nothing to send, so the panel hides its Upload
+  // button and hint until a photo is staged (the pickers stay). CSS does the hiding
+  // behind a `js` class, so without this script the plain file input still posts.
+  function syncQueue(form) {
+    if (!form) return;
+    var queue = form.querySelector("[data-photo-queue]");
+    if (!queue) return;
+    var staged = form.querySelectorAll('input[name="photo_data"]').length;
+    // A file the browser refused to downscale (a non-image) stays in its input and
+    // travels with the form, so the server can refuse it with a message: keep Upload.
+    var inputs = form.querySelectorAll('input[type="file"][name="photo"]');
+    for (var i = 0; i < inputs.length; i++) {
+      if (inputs[i].files && inputs[i].files.length) {
+        staged += 1;
+        break;
+      }
+    }
+    queue.classList.toggle("has-photos", staged > 0);
   }
 
   function photoTile(box, data, entry) {
@@ -143,6 +164,7 @@
     entry.tiles.forEach(function (tile) {
       tile.remove();
     });
+    syncQueue(entry.form);
   }
 
   /** Read a file as a data URL, for a small image or when canvas is unavailable. */
@@ -272,6 +294,10 @@
   function wirePhoto() {
     var inputs = document.querySelectorAll('input[type="file"][name="photo"]');
     for (var i = 0; i < inputs.length; i++) attach(inputs[i]);
+    // The empty-queue hiding is a JS-only enhancement: mark the wrappers here so the
+    // plain file input path keeps its Upload button when this script does not run.
+    var queues = document.querySelectorAll("[data-photo-queue]");
+    for (var q = 0; q < queues.length; q++) queues[q].classList.add("js");
 
     function attach(node) {
       node.addEventListener("change", function () {
@@ -282,7 +308,10 @@
           return /^image\//.test(f.type);
         });
         // A non-image is the server's call to refuse, with a message: post it as-is.
-        if (images.length !== picked.length) return;
+        if (images.length !== picked.length) {
+          syncQueue(form);
+          return;
+        }
         // How many the server will still take for this item (the panel knows).
         var room = parseInt(node.getAttribute("data-room"), 10);
         if (!(room >= 0)) room = MAX_PHOTOS;

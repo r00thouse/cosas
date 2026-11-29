@@ -45,6 +45,10 @@ pnpm-debug.log*
 coverage/
 .nyc_output/
 
+# --- Agent tooling ---------------------------------------------------------------
+# Written by the coding agent's taste learner; local to a working copy, not code.
+.commandcode/
+
 # --- Editor and OS noise ---------------------------------------------------------
 .DS_Store
 Thumbs.db

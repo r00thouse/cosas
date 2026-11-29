@@ -25,6 +25,8 @@ test("photo fields offer the rear camera and the file picker, both as name=photo
     assert.doesNotMatch(html, /data-camera-template/, "no in-page camera dialog");
   }
   assert.match(String(registerPage(ctx("en"), { code: "AAAA000000000001" })), /Take photo/);
+  // The Upload button sits in a wrapper app.js can hide while the queue is empty.
+  assert.match(String(photoPanel(ctx(), {}, "AAAA000000000001", [])), /class="photo-queue" data-photo-queue/);
 
   // A fresh item has all eight slots open; the panel tells the picker how many are left
   // so a gallery pick of nine is trimmed before it posts, not refused after (§8.8).

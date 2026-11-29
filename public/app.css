@@ -320,6 +320,12 @@ dl.item dd { margin: 0; white-space: pre-wrap; overflow-wrap: break-word; }
 .photo-missing .photo-replace-pick { display: flex; justify-content: center; margin: 0.5rem 0 0.25rem; text-align: center; }
 .photo-missing .photo-preview-row:empty { display: none; }
 .photo-missing button.primary { width: 100%; margin-top: 0.35rem; }
+/* §8.8: an empty upload queue has nothing to send, so its Upload button (and the size
+   hint next to it) stays out of the way until a photo is staged. app.js adds `js` to
+   the wrapper and mirrors `has-photos`; without that script the button still posts. */
+.photo-queue.js:not(.has-photos) button[type="submit"],
+.photo-queue.js:not(.has-photos) .hint,
+.photo-queue.js:not(.has-photos) .photo-preview-row { display: none; }
 .photo-grid form { margin: 0; }
 .photo-grid button.link { font-size: 0.85rem; padding: 0 0 0.15rem; }
 /* "Take photo" / "Choose files": file inputs dressed as buttons (§8.8). The input is
