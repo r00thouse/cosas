@@ -49,6 +49,28 @@ test("a photo whose file is missing offers an in-place replace form (§8.8)", ()
   const inputs = html.match(/<input[^>]*type="file"[^>]*>/g) || [];
   assert.equal(inputs.length, 3, "camera + files on the add form, one on replace");
 });
+test("the list marks items available for sale with a price-tag icon (§8.4)", () => {
+  const rows = [
+    { id: 1, code: "AAAA000000000001", name: "En venta", category: "cable", status: "available", location: "", qty: 1, for_sale: 1 },
+    { id: 2, code: "AAAA000000000002", name: "Guardado", category: "cable", status: "available", location: "", qty: 1, for_sale: 0 },
+  ];
+  const html = String(listPage(ctx(), { rows, total: 2, page: 1, pages: 1, filters: {} }));
+  const rowFor = (name) => html.split("<tr>").find((r) => r.includes(name)) || "";
+  assert.match(rowFor("En venta"), /class="sale-icon"[^>]*aria-label="En venta"/);
+  assert.ok(!/sale-icon/.test(rowFor("Guardado")), "only marked items carry the icon");
+  assert.equal((html.match(/sale-icon/g) || []).length, 1);
+  assert.match(String(listPage(ctx("en"), { rows, total: 2, page: 1, pages: 1, filters: {} })), /aria-label="Available for sale"/);
+});
+
+test("the item form collects thanks and the for-sale mark (§8.2)", () => {
+  const withValues = String(registerPage(ctx(), { code: "AAAA000000000001", values: { thanks_to: "Ana", for_sale: 1 } }));
+  assert.match(withValues, /<input id="thanks_to" name="thanks_to"[^>]*value="Ana"/);
+  assert.match(withValues, /<input type="checkbox" name="for_sale" value="1" checked>/);
+  const empty = String(registerPage(ctx(), { code: "AAAA000000000001" }));
+  assert.match(empty, /<input id="thanks_to" name="thanks_to"/);
+  assert.doesNotMatch(empty, /name="for_sale" value="1" checked/, "a new item is not on offer by default");
+});
+
 test("the list warns about items without photos or whose files are gone (§8.4)", () => {
   const rows = [
     { id: 1, code: "AAAA000000000001", name: "Sin fotos", category: "cable", status: "available", location: "", qty: 1 },

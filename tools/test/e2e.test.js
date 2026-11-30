@@ -218,7 +218,7 @@ test("print sheet, register through the sticker URL, then edit/qty/status", asyn
   const notes = "Comprado en la feria\nsegunda línea con ñ y <b>no markup</b>";
   const created = await c(
     `/r/${code}/register`,
-    form({ _csrf: token, name: "Monitor LG 24", category: "monitor", location: "Shelf 2", qty: "1", notes }),
+    form({ _csrf: token, name: "Monitor LG 24", category: "monitor", location: "Shelf 2", qty: "1", notes, thanks_to: "Ana y Luis", for_sale: "1" }),
   );
   assert.ok(created.status !== 403, `register 403: ${created.text.replace(/<style[\s\S]*?<\/style>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").slice(0, 300)}`);
   assert.equal(created.status, 302);
@@ -228,6 +228,12 @@ test("print sheet, register through the sticker URL, then edit/qty/status", asyn
   assert.match(item.text, /Shelf 2/);
   assert.match(item.text, /Comprado en la feria\nsegunda línea con ñ y &lt;b&gt;no markup&lt;\/b&gt;/);
   assert.doesNotMatch(item.text, /<b>no markup<\/b>/, "notes are escaped, not rendered");
+  assert.match(item.text, /Ana y Luis/, "the thanks field round-trips");
+  assert.match(item.text, /Available for sale/, "the for-sale mark round-trips");
+
+  // The list marks the item with a small price-tag icon (§8.4).
+  const saleList = await c("/?category=monitor");
+  assert.match(saleList.text, /class="sale-icon"/);
 
   // Duplicate registration on the same sticker: 409, never an overwrite.
   const dup = await c(`/r/${code}/register`, form({ _csrf: token, name: "Other", category: "monitor" }));

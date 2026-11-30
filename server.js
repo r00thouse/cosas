@@ -256,6 +256,8 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
         location: text("location", 200),
         status: STATUSES.includes(form.status) ? form.status : "available",
         held_by: text("held_by", 200),
+        thanks_to: text("thanks_to", 200),
+        for_sale: form.for_sale === "1" || form.for_sale === "on" ? 1 : 0,
         qty_mode: QTY_MODES.includes(form.qty_mode) ? form.qty_mode : "count",
         qty: Number.isInteger(qty) && qty >= 0 && qty <= MAX_QTY ? qty : 1,
         notes: text("notes", 4000),
@@ -667,7 +669,7 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
   }
 
   function handleExport(req, res) {
-    const cols = ["code", "name", "category", "model", "serial", "location", "status", "held_by", "qty", "notes", "photos", "created_at", "updated_at"];
+    const cols = ["code", "name", "category", "model", "serial", "location", "status", "held_by", "thanks_to", "for_sale", "qty", "notes", "photos", "created_at", "updated_at"];
     const rows = db.prepare("SELECT * FROM items WHERE deleted_at IS NULL ORDER BY id").all();
     const photoCount = store.photoCounts();
     const lines = [cols.join(",")];

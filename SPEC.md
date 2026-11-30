@@ -285,7 +285,7 @@ from a template.
   `/oidc/callback`. On exceed: `429` with `Retry-After: 60` and a translated page.
   Implementation: one `Map<ip, {bucket, count, resetAt}>`, swept every 5 min. No
   Redis, no library.
-- The public view deliberately hides serial, model, `held_by`, notes (§8.3).
+- The public view deliberately hides serial, model, `held_by`, `thanks_to`, notes (§8.3).
 
 ### 5.5 Code enumeration (accepted risk)
 
@@ -370,6 +370,8 @@ CREATE TABLE items (
                         CHECK (qty_mode IN ('count','bin')),  -- see §8.3 qty rules
   qty           INTEGER NOT NULL DEFAULT 1 CHECK (qty >= 0 AND qty <= 100000),
   notes         TEXT    NOT NULL DEFAULT '',      -- may contain newlines
+  thanks_to     TEXT    NOT NULL DEFAULT '',      -- free text: who provided/why we have it
+  for_sale      INTEGER NOT NULL DEFAULT 0 CHECK (for_sale IN (0,1)),  -- on offer
   deleted_at    TEXT,                             -- ISO-8601 UTC or NULL
   created_at    TEXT    NOT NULL,
   updated_at    TEXT    NOT NULL
@@ -670,7 +672,7 @@ a redirect. All HTML responses are `text/html; charset=utf-8`.
 | 14 | `POST /items/new` | member | Generate one fresh random code and `302 → /r/<new>`, which renders the **register form** for it. Creates no row. |
 | 15 | `GET /codes` | member | No `n` → the count form. With `n` → the print sheet (§8.7). `n` outside 1–500 → **422** `err.range`. |
 | 16 | `GET /codes/svg?n=` | member | `image/svg+xml` download of the same sheet (print/archive). |
-| 17 | `GET /export.csv` | member | All non-deleted items + `code, name, category, model, serial, location, status, held_by, qty, notes, created_at, updated_at`. `text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="cosas-YYYY-MM-DD.csv"`. Values RFC 4180 quoted; UTF-8 BOM **not** emitted. |
+| 17 | `GET /export.csv` | member | All non-deleted items + `code, name, category, model, serial, location, status, held_by, thanks_to, for_sale, qty, notes, created_at, updated_at`. `text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="cosas-YYYY-MM-DD.csv"`. Values RFC 4180 quoted; UTF-8 BOM **not** emitted. |
 | 18 | `GET /healthz` | anon | `200 text/plain "ok"` after `SELECT 1`. No DB detail, no version. |
 | 19 | `GET /static/*` | anon | `public/` files, `max-age=3600`, correct `Content-Type`, path-traversal rejected. |
 | 20 | `GET /add` | member | Phone add page (§8.9): the camera QR scanner plus a typed-code fallback. `?code=` is normalized and validated → `302 /r/<code>`; anything invalid → `422 scan.not_found` rendered on the same page. |
@@ -715,6 +717,8 @@ Serial      [____________________]
 Location    [Shelf 3        ▾]        datalist from SELECT DISTINCT location
 Status      (o) available ( ) in_use ( ) broken ( ) missing
 Held by     [____________________]
+Thanks to   [____________________]
+For sale    [ ] available for sale
 Qty         [ 1 ]  (+1 / −1 buttons)
 Notes       [____________________]    textarea, 4 rows
               [ Register ]
@@ -738,7 +742,7 @@ exactly that same subset plus the scan link (no model column).
 **Member only** — rendered as a `<section>` after the public subset:
 
 ```
-Model / Serial / Held by / Notes / Created / Updated   (definition list)
+Model / Serial / Held by / Thanks to / Available for sale / Notes / Created / Updated   (definition list)
 [ Edit fields ]   → inline form (same fields as §8.2)
 [ Available ] [ In use ] [ Broken ] [ Missing ]  → POST /r/:code/status
 Qty 12  [ −1 ] [ +1 ] [ Set… ]                     → POST /r/:code/qty
@@ -784,6 +788,11 @@ prod photos: rows survive, bytes vanish, the item page just 404s the images.
 Cost per page is one `photoNamesByItem()` query and one `readdir` of the photo
 dir (`filesOnDisk()`), then a set lookup per row — never a `stat` per photo.
 Anonymous visitors get the plain list: they cannot fix anything.
+
+**For-sale mark.** A row whose item has `for_sale = 1` also carries a small
+price-tag icon next to its name (`sale-icon`, labelled `item.for_sale`). It is a
+plain column on the row already loaded, so it costs no extra query and shows on
+the public list too.
 
 ### 8.5 Autocomplete values
 
@@ -1110,7 +1119,8 @@ add.title, add.subtitle, add.camera_hint, add.camera_start, add.camera_stop,
 add.camera_denied, add.unsupported, add.scanning, add.not_ours, add.manual,
 add.continue, add.https_hint
 item.name, item.category, item.model, item.serial, item.location, item.status,
-item.held_by, item.qty, item.notes, item.created, item.updated, item.photo
+item.held_by, item.thanks_to, item.for_sale, item.for_sale_yes, item.qty, item.notes,
+item.created, item.updated, item.photo
 photo.none, photo.add, photo.add_more, photo.delete, photo.missing, photo.replace,
 photo.upload, photo.hint
 crop.rotate, crop.whole, crop.apply, crop.cancel
@@ -1118,7 +1128,8 @@ item.status.available, item.status.in_use, item.status.broken, item.status.missi
 form.field_required, form.register, form.save, form.cancel, form.notes_placeholder,
 form.qty_mode, form.qty_mode.count, form.qty_mode.bin
 form.name_placeholder, form.model_placeholder, form.serial_placeholder,
-form.held_by_placeholder, form.location_placeholder, form.category_placeholder
+form.held_by_placeholder, form.thanks_to_placeholder, form.location_placeholder,
+form.category_placeholder
 action.edit, action.set_status, action.qty_plus, action.qty_minus, action.qty_set,
 action.rebind, action.rebind_confirm, action.rebind_new_code, action.delete,
 action.delete_confirm, action.restore, action.new_with_new_code, action.photo_saved,

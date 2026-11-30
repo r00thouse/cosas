@@ -4,7 +4,7 @@
 // Code ownership: `items.code` is the canonical CURRENT code of the item (UNIQUE);
 // `item_codes` is the claim of live items; a retired code survives only in
 // `code_history` and `forgotten_codes`.
-const EDITABLE = ["name", "category", "model", "serial", "location", "status", "held_by", "qty_mode", "qty", "notes"];
+const EDITABLE = ["name", "category", "model", "serial", "location", "status", "held_by", "thanks_to", "for_sale", "qty_mode", "qty", "notes"];
 const STATUSES = ["available", "in_use", "broken", "missing"];
 const QTY_MODES = ["count", "bin"];
 
@@ -22,8 +22,8 @@ export function createStore(db, { log } = {}) {
       "SELECT i.* FROM item_codes c JOIN items i ON i.id = c.item_id WHERE c.code = ? AND i.deleted_at IS NULL",
     ),
     insertItem: db.prepare(`INSERT INTO items
-      (code, code_seq, name, category, model, serial, location, status, held_by, qty_mode, qty, notes, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      (code, code_seq, name, category, model, serial, location, status, held_by, thanks_to, for_sale, qty_mode, qty, notes, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     photosOf: db.prepare("SELECT id, name, created_at FROM item_photos WHERE item_id = ? ORDER BY id"),
     photoById: db.prepare("SELECT id, name FROM item_photos WHERE id = ? AND item_id = ?"),
     insertPhoto: db.prepare("INSERT INTO item_photos (item_id, name, created_at) VALUES (?, ?, ?)"),
@@ -95,6 +95,8 @@ export function createStore(db, { log } = {}) {
       fields.location,
       fields.status,
       fields.held_by,
+      fields.thanks_to,
+      fields.for_sale,
       fields.qty_mode,
       fields.qty,
       fields.notes,

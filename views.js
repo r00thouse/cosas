@@ -100,6 +100,12 @@ export function errorPage(c, status, key, extra) {
 
 // ---------------------------------------------------------------- list (§8.4)
 
+/** A small price tag next to a list row whose item is available for sale (§8.4). */
+function saleIcon(t) {
+  const label = t("item.for_sale");
+  return html`<span class="sale-icon" role="img" aria-label="${label}" title="${label}"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M7.6 1.5H2.5a1 1 0 0 0-1 1v5.1l7 7 6.1-6.1-7-7z"/><circle cx="4.7" cy="4.7" r="1"/></svg></span>`;
+}
+
 /** Warning next to an item name: no photos yet, or rows whose files are gone (§8.8). */
 function photoWarn(t, { total, missing }) {
   const label = total === 0 ? t("list.photo_none") : t("list.photo_lost", { missing, total });
@@ -142,7 +148,7 @@ ${rows.length === 0
   <thead><tr><th>${t("item.name")}</th><th>${t("item.category")}</th><th>${t("item.status")}</th><th>${t("item.location")}</th><th>${t("item.qty")}</th></tr></thead>
   <tbody>${rows.map(
     (r) => html`<tr>
-      <td data-label="${t("item.name")}"><a href="/r/${r.code.toLowerCase()}">${r.name || r.code}</a>${photoWarnings?.get(r.id) ? photoWarn(t, photoWarnings.get(r.id)) : raw("")}</td>
+      <td data-label="${t("item.name")}"><a href="/r/${r.code.toLowerCase()}">${r.name || r.code}</a>${r.for_sale ? saleIcon(t) : raw("")}${photoWarnings?.get(r.id) ? photoWarn(t, photoWarnings.get(r.id)) : raw("")}</td>
       <td data-label="${t("item.category")}">${r.category}</td>
       <td data-label="${t("item.status")}"><span class="badge ${r.status}">${t(`item.status.${r.status}`)}</span></td>
       <td data-label="${t("item.location")}">${r.location}</td>
@@ -217,6 +223,8 @@ ${photoPanel(c, item, code, photos, missingPhotoIds)}
   ${item.model ? html`<dt>${t("item.model")}</dt><dd>${item.model}</dd>` : raw("")}
   ${item.serial ? html`<dt>${t("item.serial")}</dt><dd>${item.serial}</dd>` : raw("")}
   ${item.held_by ? html`<dt>${t("item.held_by")}</dt><dd>${item.held_by}</dd>` : raw("")}
+  ${item.thanks_to ? html`<dt>${t("item.thanks_to")}</dt><dd>${item.thanks_to}</dd>` : raw("")}
+  ${item.for_sale ? html`<dt>${t("item.for_sale")}</dt><dd>${t("item.for_sale_yes")}</dd>` : raw("")}
   ${item.notes ? html`<dt>${t("item.notes")}</dt><dd>${item.notes}</dd>` : raw("")}
   <dt>${t("item.qty")}</dt><dd><span data-qty-value>${item.qty}</span> <span class="hint">${t(`form.qty_mode.${item.qty_mode}`)}</span></dd>
   <dt>${t("item.created")}</dt><dd>${fmtDate(c.lang, item.created_at)}</dd>
@@ -402,6 +410,9 @@ ${cropTemplate(c)}`
 </fieldset>
 <label for="held_by">${t("item.held_by")}</label>
 <input id="held_by" name="held_by" maxlength="200" value="${v.held_by || ""}" placeholder="${t("form.held_by_placeholder")}">
+<label for="thanks_to">${t("item.thanks_to")}</label>
+<input id="thanks_to" name="thanks_to" maxlength="200" value="${v.thanks_to || ""}" placeholder="${t("form.thanks_to_placeholder")}">
+<label class="check"><input type="checkbox" name="for_sale" value="1"${v.for_sale ? raw(" checked") : raw("")}> ${t("item.for_sale")}</label>
 <label for="qty">${t("item.qty")}${err("qty")}</label>
 <input id="qty" name="qty" type="number" inputmode="numeric" min="0" max="100000" value="${v.qty ?? 1}">
 <fieldset>

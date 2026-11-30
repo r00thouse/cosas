@@ -115,6 +115,9 @@ export const STRINGS = {
   "item.location": { en: "Location", es: "Ubicación" },
   "item.status": { en: "Status", es: "Estado" },
   "item.held_by": { en: "Held by", es: "En manos de" },
+  "item.thanks_to": { en: "Thanks to", es: "Gracias a" },
+  "item.for_sale": { en: "Available for sale", es: "En venta" },
+  "item.for_sale_yes": { en: "Yes", es: "Sí" },
   "item.qty": { en: "Quantity", es: "Cantidad" },
   "item.notes": { en: "Notes", es: "Notas" },
   "item.created": { en: "Created", es: "Creada" },
@@ -140,6 +143,7 @@ export const STRINGS = {
   "form.model_placeholder": { en: "24MP59G", es: "24MP59G" },
   "form.serial_placeholder": { en: "as printed on the label", es: "tal como está en la etiqueta" },
   "form.held_by_placeholder": { en: "Name or nickname", es: "Nombre o apodo" },
+  "form.thanks_to_placeholder": { en: "Who gave it, or where it came from", es: "Quién la dio o de dónde vino" },
   "form.location_placeholder": { en: "Shelf 3", es: "Estante 3" },
   "form.category_placeholder": { en: "monitor", es: "monitor" },
 

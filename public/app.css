@@ -253,6 +253,12 @@ table.list td:first-child a { font-weight: 600; text-decoration: none; }
 .warn-icon svg { width: 0.95em; height: 0.95em; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
 .warn-icon.warn-none { color: var(--muted); }
 .warn-icon.warn-lost { color: var(--bad); }
+/* A row whose item is available for sale (§8.4). */
+.sale-icon { display: inline-block; margin-left: 0.3rem; vertical-align: -0.1em; color: var(--busy); }
+.sale-icon svg { width: 0.95em; height: 0.95em; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
+/* A lone checkbox (available for sale) sits inline, not full width like text inputs. */
+label.check { display: flex; align-items: center; margin: 1rem 0 0.25rem; color: var(--fg); font-size: 1rem; }
+label.check input[type="checkbox"] { width: auto; margin: 0 0.5rem 0 0; accent-color: var(--accent); }
 dl.item { display: grid; grid-template-columns: max-content 1fr; gap: 0.35rem 1rem; margin: 0.75rem 0; }
 dl.item dt { color: var(--muted); }
 dl.item dd { margin: 0; white-space: pre-wrap; overflow-wrap: break-word; }
