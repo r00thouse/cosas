@@ -385,12 +385,22 @@ cmd_test() {
       warn "12.34 could not register a lendable item"; fails=$((fails + 1))
     else
       check "12.34 the item reports leaseable" 1 "$(grep -c '"leaseable":true' <<<"$body")"
+      # §8.15: the tablet lends to a member id, never to a typed name.
+      check "12.34 a tablet needs a member id" 422 "$(code -X POST "$APP_URL/api/v1/items/$lcode/leases" \
+        -H "authorization: Bearer $ktok" -H 'content-type: application/json' -d '{"borrower":"dev.sh","hours":2}')"
+      local mlist mid
+      mlist=$(curl -s -H "authorization: Bearer $ktok" --max-time 5 "$APP_URL/api/v1/members")
+      mid=$(grep -o '"id":[0-9]*' <<<"$mlist" | head -1 | cut -d: -f2)
+      if [[ -z $mid ]]; then
+        warn "12.34 no member to lend to (the login should have created one)"; fails=$((fails + 1))
+      fi
       body=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "$APP_URL/api/v1/items/$lcode/leases" \
-        -H "authorization: Bearer $ktok" -H 'content-type: application/json' -d '{"borrower":"dev.sh","hours":2}')
-      check "12.34 the tablet starts a loan" 201 "$body"
+        -H "authorization: Bearer $ktok" -H 'content-type: application/json' -d "{\"member_id\":$mid,\"hours\":2}")
+      check "12.34 the tablet lends to a member" 201 "$body"
       body=$(curl -s --max-time 5 -X POST "$APP_URL/api/v1/items/$lcode/leases" \
-        -H "authorization: Bearer $ktok" -H 'content-type: application/json' -d '{"borrower":"dev.sh","hours":2}')
+        -H "authorization: Bearer $ktok" -H 'content-type: application/json' -d "{\"member_id\":$mid,\"hours\":2}")
       lid=$(grep -o '"id":[0-9]*' <<<"$body" | head -1 | cut -d: -f2)
+      check "12.34 a tablet reads that item's open loans" 200 "$(code -H "authorization: Bearer $ktok" "$APP_URL/api/v1/items/$lcode/leases")"
       check "12.34 a tablet cannot browse the loan book" 403 "$(code -H "authorization: Bearer $ktok" "$APP_URL/api/v1/leases")"
       check "12.34 the admin loan book renders" 200 "$(code -b "$jar" "$APP_URL/leases")"
       if [[ -n $lid ]]; then

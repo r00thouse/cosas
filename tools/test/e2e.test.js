@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 const PORT = 18900;
 const IDP = 18901;
@@ -1100,16 +1101,31 @@ test("lease: the tablet uses a kiosk token to lend and to take the return", asyn
   assert.equal(me.json.scope, "kiosk");
 
   const lower = code.toLowerCase();
-  const start = await kiosk(`/items/${lower}/leases`, jsonBody({ borrower: "Sara", hours: 2, qty: 1 }));
+  // §8.15: the tablet names a member; a typed name is not accepted from a kiosk.
+  const noMember = await kiosk(`/items/${lower}/leases`, jsonBody({ borrower: "Sara", hours: 2, qty: 1 }));
+  assert.equal(noMember.status, 422, "kiosk needs member_id");
+  assert.equal(noMember.json.error.fields.member_id, "required for kiosk");
+
+  const members = await kiosk("/members");
+  assert.equal(members.status, 200, "the tablet picks from the member list");
+  const sara = members.json.members.find((m) => m.username === "mockadmin");
+  assert.ok(sara, "the admin who logged in is in the directory");
+  assert.equal(sara.can_borrow, true);
+
+  const start = await kiosk(`/items/${lower}/leases`, jsonBody({ member_id: sara.id, hours: 2, qty: 1 }));
   assert.equal(start.status, 201, `kiosk lend: ${start.text.slice(0, 300)}`);
   assert.equal(start.json.lease.channel, "kiosk");
-  assert.equal(start.json.lease.borrower, "Sara");
+  assert.equal(start.json.lease.borrower, sara.display_name, "the loan names the member");
+  assert.equal(start.json.lease.member_id, sara.id);
   assert.equal(start.json.lease.overdue, false);
   assert.equal(start.json.item.qty, 2);
   assert.equal(start.json.item.status, "in_use");
 
+  // The kiosk sees what is out, and no history at all (§8.15).
   const listed = await kiosk(`/items/${lower}/leases`);
-  assert.equal(listed.status, 403, "a tablet cannot browse the loan book");
+  assert.equal(listed.status, 200, "the tablet sees who has it now");
+  assert.equal(listed.json.open.length, 1);
+  assert.equal(listed.json.history, undefined, "no history on the tablet");
   assert.equal((await kiosk("/leases")).status, 403, "nor the admin list");
 
   // A kiosk token may only touch loans: no edits, no new items, no token admin.
@@ -1125,6 +1141,115 @@ test("lease: the tablet uses a kiosk token to lend and to take the return", asyn
   assert.equal(back.json.item.status, "available");
   assert.equal((await kiosk(`/leases/${start.json.lease.id}/return`, jsonBody({}))).status, 409, "a closed loan stays closed");
   assert.equal((await kiosk("/leases/999999/return", jsonBody({}))).status, 404);
+});
+
+test("members: logins are upserted, the directory filters, and a stale member cannot borrow", async () => {
+  const admin = await login("admin");
+  await login("member"); // writes/refreshes the member row for mock-user-uuid-00002
+  const { token } = await makeToken(admin, "member reader", "write");
+  const call = api(token);
+
+  const all = await call("/members?per_page=200");
+  assert.equal(all.status, 200);
+  const adminRow = all.json.members.find((m) => m.username === "mockadmin");
+  const memberRow = all.json.members.find((m) => m.username === "mockmember");
+  assert.ok(adminRow && memberRow, "both logins are in the directory");
+  assert.equal(adminRow.can_borrow, true, "a fresh login can borrow");
+  assert.ok(adminRow.last_login_at, "the timestamp is exposed");
+  assert.equal(adminRow.sub, undefined, "the OIDC subject never leaves the server");
+  assert.equal(adminRow.email, undefined, "nor the email");
+
+  const filtered = await call("/members?q=MOCKMEMBER");
+  assert.equal(filtered.status, 200);
+  assert.deepEqual(filtered.json.members.map((m) => m.username), ["mockmember"], "q is a case-insensitive substring");
+  assert.equal(typeof filtered.json.total, "number");
+  assert.equal((await call("/members?q=nobodyhere")).json.total, 0);
+
+  // A read token cannot browse people, and neither can a browser member session.
+  const { token: readOnly } = await makeToken(admin, "reader for members", "read");
+  assert.equal((await api(readOnly)("/members")).status, 403);
+  assert.equal((await (await login("member"))("/api/v1/members")).status, 403);
+
+  // Lending by member: the name comes from the directory, never from the body.
+  const code = await registerItem(admin, { leaseable: true, qty: "2", name: "Prestable miembros" });
+  const lower = code.toLowerCase();
+  const clash = await call(`/items/${lower}/leases`, jsonBody({ member_id: memberRow.id, borrower: "Sara", hours: 1 }));
+  assert.equal(clash.status, 422, "borrower and member_id are exclusive");
+  assert.equal(clash.json.error.fields.borrower, "xor member_id");
+
+  const unknown = await call(`/items/${lower}/leases`, jsonBody({ member_id: 999999, hours: 1 }));
+  assert.equal(unknown.status, 422);
+  assert.equal(unknown.json.error.fields.member_id, "unknown");
+
+  const ok = await call(`/items/${lower}/leases`, jsonBody({ member_id: memberRow.id, hours: 1 }));
+  assert.equal(ok.status, 201, ok.text.slice(0, 300));
+  assert.equal(ok.json.lease.borrower, memberRow.display_name);
+  assert.equal(ok.json.lease.member_id, memberRow.id);
+  assert.equal(ok.json.item.held_by, memberRow.display_name);
+
+  // Closing the loan is unchanged by the member link.
+  const back = await call(`/leases/${ok.json.lease.id}/return`, jsonBody({}));
+  assert.equal(back.status, 200);
+  assert.equal(back.json.lease.returned_at !== null, true);
+  assert.equal(back.json.lease.member_id, memberRow.id, "the member link survives the return");
+
+  // The session path still lends to a typed name, and stores no member.
+  const typed = await call(`/items/${lower}/leases`, jsonBody({ borrower: "Walk-in", hours: 1 }));
+  assert.equal(typed.status, 201);
+  assert.equal(typed.json.lease.member_id, null);
+
+  // A member who has not signed in for 30 days cannot borrow (§8.15). The clock is
+  // the only thing in the way, so rewind the stored login and ask again.
+  const db = new DatabaseSync(join(dir, "cosas.db"));
+  try {
+    const old = new Date(Date.now() - 31 * 24 * 3600 * 1000).toISOString();
+    db.prepare("UPDATE members SET last_login_at = ? WHERE id = ?").run(old, memberRow.id);
+  } finally {
+    db.close();
+  }
+  const stale = await call("/members?q=mockmember");
+  assert.equal(stale.json.members[0].can_borrow, false, "31 days old is out of the window");
+  const refused = await call(`/items/${lower}/leases`, jsonBody({ member_id: memberRow.id, hours: 1 }));
+  assert.equal(refused.status, 409);
+  assert.equal(refused.json.error.code, "member_inactive");
+  assert.equal(refused.json.error.fields.member_id, "inactive");
+  assert.match(refused.json.error.message, /30 days/);
+  // The refusal changed nothing on the shelf.
+  const after = await call(`/items/${lower}`);
+  assert.equal(after.json.item.qty, 1, "only the Walk-in loan left");
+  // Signing in again refreshes the window.
+  await login("member");
+  assert.equal((await call("/members?q=mockmember")).json.members[0].can_borrow, true);
+});
+
+test("tokens: only a kiosk token's create page carries the setup QR", async () => {
+  const admin = await login("admin");
+  const read = await makeToken(admin, "qr read", "read");
+  assert.equal((await admin("/admin/tokens")).text.includes("data-setup-qr"), false, "the list page has no QR");
+  // The one-time page for a read token: re-render it by creating one and inspecting the answer.
+  const readRes = await admin("/admin/tokens", form({ _csrf: read.csrf, name: "qr read again", scope: "read" }));
+  assert.equal(readRes.status, 201);
+  assert.doesNotMatch(readRes.text, /data-setup-qr/, "a read token needs no tablet setup");
+
+  const kioskRes = await admin("/admin/tokens", form({ _csrf: read.csrf, name: "qr kiosk", scope: "kiosk" }));
+  assert.equal(kioskRes.status, 201);
+  assert.match(kioskRes.text, /data-setup-qr/, "the tablet gets a QR");
+  assert.match(kioskRes.text, /This QR contains a credential/, "with the warning");
+  const payload = (kioskRes.text.match(/data-setup-payload>([^<]+)<\/code>/) || [])[1];
+  assert.ok(payload, "the payload is copyable text");
+  // The page escapes `&` as `&amp;`; a browser shows (and copies) the real text.
+  const url = new URL(payload.replace(/&amp;/g, "&"));
+  assert.equal(url.protocol, "cosas:");
+  assert.equal(url.host, "setup");
+  assert.equal(url.searchParams.get("v"), "1");
+  assert.equal(url.searchParams.get("url"), `${ORIGIN}/api/v1`);
+  assert.equal(url.searchParams.get("kiosk"), "1");
+  assert.match(url.searchParams.get("token"), /^cosas_/, "the payload carries the fresh token");
+
+  // The payload works: the tablet can set itself up from it alone.
+  const tablet = api(url.searchParams.get("token"));
+  assert.equal((await tablet("/me")).json.scope, "kiosk");
+  assert.equal((await tablet("/members")).status, 200);
 });
 
 test("lease: the write API and the admin list agree, and the CSV gains no lease columns", async () => {

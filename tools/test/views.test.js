@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { makeT } from "../../i18n.js";
-import { registerPage, photoPanel, listPage } from "../../views.js";
+import { registerPage, photoPanel, listPage, tokensPage } from "../../views.js";
 
 const ctx = (lang = "es") => ({
   t: makeT(lang), lang, session: { name: "a", role: "admin" }, member: true, admin: true, csrf: "x",
@@ -132,4 +132,38 @@ test("the list warns about items without photos or whose files are gone (§8.4)"
   const anon = String(listPage(ctx(), { rows, total: 3, page: 1, pages: 1, filters: {} }));
   assert.ok(!/warn-icon/.test(anon));
   assert.match(String(listPage(ctx("en"), { rows, total: 3, page: 1, pages: 1, filters: {}, photoWarnings: warnings })), /Photo files missing \(2 of 3\)/);
+});
+
+test("the token create page carries the tablet setup QR only for a kiosk token (§8.13)", () => {
+  const token = "cosas_test_token_value";
+  const payload = `cosas://setup?v=1&url=${encodeURIComponent("https://cosas.example/api/v1")}&token=${token}&kiosk=1`;
+  const c = (lang, extra) => ({
+    ...ctx(lang),
+    tokenList: [],
+    createdToken: token,
+    createdRow: { id: 1, name: "tablet", prefix: "cosas_ab", scope: "kiosk" },
+    ...extra,
+  });
+
+  // Spanish is the default: the warning and the heading speak Spanish there.
+  const es = String(tokensPage(c("es", { setupPayload: payload })));
+  assert.match(es, /data-setup-qr/);
+  assert.match(es, /<svg[^>]*viewBox=/, "a real QR, not a placeholder");
+  assert.match(es, /data-setup-payload>/, "the payload is shown as text too");
+  assert.match(es, /cosas:\/\/setup\?v=1&amp;url=/, "escaped, copyable payload");
+  assert.doesNotMatch(es, /This QR contains a credential/);
+
+  const en = String(tokensPage(c("en", { setupPayload: payload })));
+  assert.match(en, /This QR contains a credential/);
+  assert.match(en, /cosas:\/\/setup\?v=1/);
+
+  // A read or write token gets the plain page: no QR, no payload, no warning.
+  for (const lang of ["en", "es"]) {
+    for (const scope of ["read", "write"]) {
+      const plain = String(tokensPage(c(lang, { setupPayload: null, createdRow: { id: 1, name: "t", prefix: "cosas_ab", scope } })));
+      assert.doesNotMatch(plain, /data-setup-qr/);
+      assert.doesNotMatch(plain, /data-setup-payload/);
+      assert.doesNotMatch(plain, /This QR contains a credential/);
+    }
+  }
 });
