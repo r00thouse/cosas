@@ -26,7 +26,15 @@ const MAX_BULK = 500;
 // JSON bodies are small except a base64 photo: 8 MB of bytes is ~10.7 MB of text.
 const MAX_JSON = 12 * 1024 * 1024;
 // First path segments that exist, so anything else is a 404 before auth runs.
-const ROOTS = new Set(["", "docs", "openapi.json", "health", "me", "tokens", "bulk", "codes", "export.csv", "items", "leases"]);
+const ROOTS = new Set(["", "docs", "openapi.json", "health", "me", "tokens", "bulk", "codes", "export.csv", "items", "leases", "members"]);
+// §8.15: a member may borrow for 30 days after their last login. Exactly 30 days
+// is already "inactive", hence the strict comparison.
+const MEMBER_TTL_MS = 30 * 24 * 3600 * 1000;
+
+/** True while `lastLoginAt` is younger than 30 days; exactly 30 days is already stale. */
+export function memberCanBorrow(lastLoginAt, nowMs = Date.now()) {
+  return Date.parse(lastLoginAt) > nowMs - MEMBER_TTL_MS;
+}
 
 export class ApiError extends Error {
   constructor(status, code, message, fields = null) {
@@ -83,15 +91,19 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
   async function leaseRoutes(req, res, principal, item, seg, m) {
     if (seg.length !== 3) throw fail(404, "not_found", "No such endpoint.");
     if (m === "GET") {
-      if (principal.role !== "admin") throw fail(403, "forbidden", "Only an admin can see loans of an item.");
+      // The tablet only needs to know what is out right now, so a kiosk token
+      // gets no history at all (§8.15). A read token still cannot look.
+      if (!canLease(principal)) throw fail(403, "forbidden", "Only an admin or the kiosk can see loans of an item.");
       const open = store.openLeasesOf(item.id).map(leaseJson);
+      if (principal.scope === "kiosk") return send(res, 200, { open });
       const history = store.leasesOf(item.id, 50).map(leaseJson);
       return send(res, 200, { open, history });
     }
     if (m === "POST") {
       requireLease(principal);
       const body = await readJson(req);
-      const input = leaseInput(body, principal);
+      const member = leasedMember(body, principal);
+      const input = leaseInput(body, principal, member);
       let lease;
       try {
         lease = store.startLease(item.id, {
@@ -102,12 +114,13 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
           channel: leaseChannel(principal),
           tokenId: principal.kind === "token" ? principal.id : null,
           notes: input.notes,
+          memberId: member ? member.id : null,
         });
       } catch (e) {
         if (e instanceof Conflict) throw leaseConflict(e);
         throw e;
       }
-      log("info", "lease.start", { id: lease.id, code: lease.code, qty: lease.qty, borrower: lease.borrower, channel: lease.channel, actor: leaseActor(principal), via: "api" });
+      log("info", "lease.start", { id: lease.id, code: lease.code, qty: lease.qty, borrower: lease.borrower, member_id: lease.member_id ?? null, channel: lease.channel, actor: leaseActor(principal), via: "api" });
       return send(res, 201, { lease: leaseJson(lease), item: itemJson(store.itemForScan(lease.code)) }, {
         location: `${API_PREFIX}/leases/${lease.id}`,
       });
@@ -337,12 +350,15 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
         openapi: `${cfg.publicOrigin}/api/v1/openapi.json`,
         auth: "Authorization: Bearer cosas_…",
         scope: principal ? principal.scope : null,
+        // Additive hints for clients that need a newer server than this one.
+        capabilities: ["members", "member-leases", "kiosk-open-leases", "setup-qr"],
         endpoints: {
           items: ["GET /api/v1/items", "POST /api/v1/items", "GET /api/v1/items/:code", "PATCH /api/v1/items/:code", "DELETE /api/v1/items/:code"],
           actions: ["POST /api/v1/items/:code/status", "POST /api/v1/items/:code/qty", "POST /api/v1/items/:code/rebind", "POST /api/v1/items/:code/restore"],
           photos: ["GET /api/v1/items/:code/photos", "POST /api/v1/items/:code/photos", "GET /api/v1/items/:code/photos/:id", "DELETE /api/v1/items/:code/photos/:id"],
           bulk: ["POST /api/v1/bulk"],
           leases: ["GET /api/v1/leases", "POST /api/v1/leases/:id/return", "GET /api/v1/items/:code/leases", "POST /api/v1/items/:code/leases"],
+          members: ["GET /api/v1/members"],
           codes: ["GET /api/v1/codes?n="],
           tokens: ["GET /api/v1/tokens", "POST /api/v1/tokens", "DELETE /api/v1/tokens/:id"],
           export: ["GET /api/v1/export.csv"],
@@ -390,6 +406,16 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
         return send(res, 200, tokenJson(row));
       }
       throw fail(m === "GET" || m === "POST" || m === "DELETE" ? 404 : 405, "not_found", "No such endpoint.");
+    }
+
+    // ---- members (§8.15): the tablet picks a person, never types a name
+    if (seg[0] === "members") {
+      if (seg.length !== 1) throw fail(404, "not_found", "No such endpoint.");
+      if (m !== "GET") throw fail(405, "method_not_allowed", `${m} is not allowed on this endpoint.`);
+      if (!canWrite(principal) && !(principal.kind === "token" && principal.scope === "kiosk")) {
+        throw fail(403, "forbidden", "This token cannot list members.");
+      }
+      return listMembers(res, url);
     }
 
     // ---- leases (§8.14)
@@ -529,6 +555,7 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
       returned_by: row.returned_by || null,
       return_channel: row.return_channel || null,
       notes: row.notes,
+      member_id: row.member_id ?? null,
       overdue: !row.returned_at && Date.parse(row.due_at) < now(),
     };
   }
@@ -557,9 +584,10 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
   }
 
   /** Body validation shared by the two ways of starting a loan. */
-  function leaseInput(body, principal) {
+  function leaseInput(body, principal, member = null) {
     const errors = {};
-    const borrower = text(body.borrower, 100) || (principal.kind === "session" ? principal.name : "");
+    // A named member is the borrower; the typed name is then only a fallback.
+    const borrower = member ? member.display_name : text(body.borrower, 100) || (principal.kind === "session" ? principal.name : "");
     if (!borrower) errors.borrower = "required";
     const hours = body.hours === undefined ? 24 : Number(body.hours);
     if (!Number.isFinite(hours) || hours <= 0 || hours > 24 * 365) errors.hours = "positive number of hours";
@@ -567,6 +595,56 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
     if (!Number.isInteger(qty) || qty < 1) errors.qty = "positive integer";
     if (Object.keys(errors).length) throw fail(422, "validation", "Some fields are missing or invalid.", errors);
     return { borrower, hours, qty, notes: text(body.notes, 4000) };
+  }
+
+  /** §8.15: a member is only "can borrow" while the last login is younger than 30 days. */
+  const canBorrow = (row) => memberCanBorrow(row.last_login_at, now());
+
+  function memberJson(row) {
+    return {
+      id: row.id,
+      display_name: row.display_name,
+      username: row.username,
+      can_borrow: canBorrow(row),
+      last_login_at: row.last_login_at,
+    };
+  }
+
+  /** The member named by `member_id`, validated for this principal. */
+  function leasedMember(body, principal) {
+    const errors = {};
+    const hasMember = body.member_id !== undefined && body.member_id !== null && body.member_id !== "";
+    if (!hasMember) {
+      // The tablet has no free-text borrower: it must name a member (§8.15).
+      if (principal.scope === "kiosk") errors.member_id = "required for kiosk";
+      else if (text(body.borrower, 100)) return null;
+      if (Object.keys(errors).length) throw fail(422, "validation", "Some fields are missing or invalid.", errors);
+      return null;
+    }
+    if (text(body.borrower, 100)) throw fail(422, "validation", "Some fields are missing or invalid.", { borrower: "xor member_id" });
+    const id = Number(body.member_id);
+    if (!Number.isInteger(id) || id < 1) throw fail(422, "validation", "Some fields are missing or invalid.", { member_id: "positive integer" });
+    const member = store.memberById(id);
+    if (!member) throw fail(422, "validation", "No such member.", { member_id: "unknown" });
+    if (!canBorrow(member)) {
+      throw fail(409, "member_inactive", "This member has not signed in to Cosas for 30 days. Ask them to sign in, then try again.", { member_id: "inactive" });
+    }
+    return member;
+  }
+
+  function listMembers(res, url) {
+    const q = text(url.searchParams.get("q"), 100);
+    const perPage = Math.min(MAX_PER_PAGE, Math.max(1, Number.parseInt(url.searchParams.get("per_page") || "", 10) || PER_PAGE));
+    const page = Math.max(1, Math.min(100000, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1));
+    const total = store.listMembers({ q, count: true });
+    const rows = store.listMembers({ q, limit: perPage, offset: (page - 1) * perPage });
+    return send(res, 200, {
+      members: rows.map(memberJson),
+      page,
+      per_page: perPage,
+      total,
+      pages: Math.max(1, Math.ceil(total / perPage)),
+    });
   }
 
   /** Map a store `Conflict` from a lease call onto the API's error codes. */
