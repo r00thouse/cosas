@@ -62,6 +62,13 @@ test("the list marks items available for sale with a price-tag icon (§8.4)", ()
   assert.match(String(listPage(ctx("en"), { rows, total: 2, page: 1, pages: 1, filters: {} })), /aria-label="Available for sale"/);
 });
 
+test("the list drops the quantity column; quantity lives on the item page", () => {
+  const rows = [{ id: 1, code: "AAAA000000000001", name: "Caja", category: "cable", status: "available", location: "Shelf", qty: 7 }];
+  const html = String(listPage(ctx(), { rows, total: 1, page: 1, pages: 1, filters: {} }));
+  assert.doesNotMatch(html, /<th>Cantidad<\/th>/);
+  assert.doesNotMatch(html, /data-label="Cantidad"/);
+});
+
 test("the item form collects thanks and the for-sale mark (§8.2)", () => {
   const withValues = String(registerPage(ctx(), { code: "AAAA000000000001", values: { thanks_to: "Ana", for_sale: 1 } }));
   assert.match(withValues, /<input id="thanks_to" name="thanks_to"[^>]*value="Ana"/);

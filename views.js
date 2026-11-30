@@ -145,14 +145,13 @@ export function listPage(c, { rows, total, page, pages, filters, categories, loc
 ${rows.length === 0
   ? html`<p>${t("list.empty")} ${admin ? html`<a href="/codes">${t("list.empty_member")}</a>` : raw("")}</p>`
   : html`<table class="list">
-  <thead><tr><th>${t("item.name")}</th><th>${t("item.category")}</th><th>${t("item.status")}</th><th>${t("item.location")}</th><th>${t("item.qty")}</th></tr></thead>
+  <thead><tr><th>${t("item.name")}</th><th>${t("item.category")}</th><th>${t("item.status")}</th><th>${t("item.location")}</th></tr></thead>
   <tbody>${rows.map(
     (r) => html`<tr>
       <td data-label="${t("item.name")}"><a href="/r/${r.code.toLowerCase()}">${r.name || r.code}</a>${r.for_sale ? saleIcon(t) : raw("")}${photoWarnings?.get(r.id) ? photoWarn(t, photoWarnings.get(r.id)) : raw("")}</td>
       <td data-label="${t("item.category")}">${r.category}</td>
       <td data-label="${t("item.status")}"><span class="badge ${r.status}">${t(`item.status.${r.status}`)}</span></td>
       <td data-label="${t("item.location")}">${r.location}</td>
-      <td data-label="${t("item.qty")}">${r.qty === 1 ? "" : r.qty}</td>
     </tr>`,
   )}</tbody>
 </table>`}
