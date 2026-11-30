@@ -112,7 +112,36 @@ function photoWarn(t, { total, missing }) {
   return html`<span class="warn-icon ${total === 0 ? "warn-none" : "warn-lost"}" role="img" aria-label="${label}" title="${label}"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 1.7 15 14.3H1z"/><path d="M8 6.2v3.6"/><path d="M8 11.9v.1"/></svg></span>`;
 }
 
-export function listPage(c, { rows, total, page, pages, filters, categories, locations, photoWarnings }) {
+/** The list's bulk form (§8.4a): pick rows above, fill only what should change. */
+function bulkPanel(c) {
+  const { t } = c;
+  return html`<details class="panel bulk-edit">
+<summary>${t("bulk.title")}</summary>
+<p class="hint">${t("bulk.hint")}</p>
+<label class="check"><input type="checkbox" data-bulk-all> ${t("bulk.select_all")}</label>
+<div class="row">
+  <div><label for="bulk-status">${t("item.status")}</label>
+    <select id="bulk-status" name="status"><option value="">${t("bulk.unchanged")}</option>${STATUSES.map((s) => html`<option value="${s}">${t(`item.status.${s}`)}</option>`)}</select></div>
+  <div><label for="bulk-category">${t("item.category")}</label>
+    <input id="bulk-category" name="category" list="bulk-categories" placeholder="${t("form.category_placeholder")}">
+    <datalist id="bulk-categories">${(c.categories || []).map((v) => html`<option value="${v}"></option>`)}</datalist></div>
+  <div><label for="bulk-location">${t("item.location")}</label>
+    <input id="bulk-location" name="location" list="bulk-locations" placeholder="${t("form.location_placeholder")}">
+    <datalist id="bulk-locations">${(c.locations || []).map((v) => html`<option value="${v}"></option>`)}</datalist></div>
+</div>
+<div class="row">
+  <div><label for="bulk-held_by">${t("item.held_by")}</label>
+    <input id="bulk-held_by" name="held_by" placeholder="${t("form.held_by_placeholder")}"></div>
+  <div><label for="bulk-thanks_to">${t("item.thanks_to")}</label>
+    <input id="bulk-thanks_to" name="thanks_to" placeholder="${t("form.thanks_to_placeholder")}"></div>
+  <div><label for="bulk-for-sale">${t("item.for_sale")}</label>
+    <select id="bulk-for-sale" name="for_sale"><option value="">${t("bulk.unchanged")}</option><option value="1">${t("bulk.sale_yes")}</option><option value="0">${t("bulk.sale_no")}</option></select></div>
+</div>
+<p class="form-submit"><button class="primary" type="submit">${t("bulk.apply")}</button></p>
+</details>`;
+}
+
+export function listPage(c, { rows, total, page, pages, filters, categories, locations, photoWarnings, flash = null }) {
   const { t, member, admin } = c;
   const from = rows.length ? (page - 1) * 50 + 1 : 0;
   const to = (page - 1) * 50 + rows.length;
@@ -129,6 +158,17 @@ export function listPage(c, { rows, total, page, pages, filters, categories, loc
     const s = u.toString();
     return s ? `/?${s}` : "/";
   };
+  const table = html`<table class="list">
+  <thead><tr><th>${t("item.name")}</th><th>${t("item.category")}</th><th>${t("item.status")}</th><th>${t("item.location")}</th></tr></thead>
+  <tbody>${rows.map(
+    (r) => html`<tr>
+      <td data-label="${t("item.name")}">${admin ? html`<input class="pick" type="checkbox" name="id" value="${r.id}" aria-label="${t("bulk.pick", { name: r.name || r.code })}">` : raw("")}<a href="/r/${r.code.toLowerCase()}">${r.name || r.code}</a>${r.for_sale ? saleIcon(t) : raw("")}${photoWarnings?.get(r.id) ? photoWarn(t, photoWarnings.get(r.id)) : raw("")}</td>
+      <td data-label="${t("item.category")}">${r.category}</td>
+      <td data-label="${t("item.status")}"><span class="badge ${r.status}">${t(`item.status.${r.status}`)}</span></td>
+      <td data-label="${t("item.location")}">${r.location}</td>
+    </tr>`,
+  )}</tbody>
+</table>`;
   const body = html`
 <h1>${t("nav.home")}</h1>
 <p class="subtitle">${t("app.subtitle")}</p>
@@ -138,6 +178,7 @@ ${member
 <p><strong id="anon-title">${t("list.anon_title")}</strong> ${t("list.anon_detail")}</p>
 <p><a class="button primary" href="/login">${t("nav.login")}</a></p>
 </section>`}
+${flash ? html`<p class="hint" role="status">${t(flash.key, flash.count === undefined ? undefined : { count: flash.count })}</p>` : raw("")}
 <form class="filters" method="get" action="/">
   <div><label for="q">${t("list.search_placeholder")}</label>
     <input id="q" name="q" type="search" value="${filters.q || ""}" placeholder="${t("list.scan_hint")}"></div>
@@ -150,17 +191,9 @@ ${member
 </form>
 ${rows.length === 0
   ? html`<p>${t("list.empty")} ${admin ? html`<a href="/codes">${t("list.empty_member")}</a>` : raw("")}</p>`
-  : html`<table class="list">
-  <thead><tr><th>${t("item.name")}</th><th>${t("item.category")}</th><th>${t("item.status")}</th><th>${t("item.location")}</th></tr></thead>
-  <tbody>${rows.map(
-    (r) => html`<tr>
-      <td data-label="${t("item.name")}"><a href="/r/${r.code.toLowerCase()}">${r.name || r.code}</a>${r.for_sale ? saleIcon(t) : raw("")}${photoWarnings?.get(r.id) ? photoWarn(t, photoWarnings.get(r.id)) : raw("")}</td>
-      <td data-label="${t("item.category")}">${r.category}</td>
-      <td data-label="${t("item.status")}"><span class="badge ${r.status}">${t(`item.status.${r.status}`)}</span></td>
-      <td data-label="${t("item.location")}">${r.location}</td>
-    </tr>`,
-  )}</tbody>
-</table>`}
+  : admin
+    ? html`<form class="bulk-form" method="post" action="/bulk">${table}${bulkPanel(c)}</form>`
+    : table}
 <div class="pager">
   ${page > 1 ? html`<a class="button" href="${qs(page - 1)}">${t("list.prev")}</a>` : raw("")}
   <span>${t("list.range", { from, to, total })}</span>

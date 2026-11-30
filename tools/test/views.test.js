@@ -80,6 +80,29 @@ test("anonymous list says you are logged out and offers the login door", () => {
   assert.doesNotMatch(String(listPage(ctx(), args)), /No iniciaste sesión/, "signed-in readers do not see the notice");
 });
 
+test("admins get row pickers and a partial bulk form; readers do not", () => {
+  const rows = [
+    { id: 1, code: "AAAA000000000001", name: "Uno", category: "cable", status: "available", location: "", qty: 1 },
+    { id: 2, code: "AAAA000000000002", name: "Dos", category: "cable", status: "available", location: "", qty: 1 },
+  ];
+  const args = { rows, total: 2, page: 1, pages: 1, filters: {} };
+  const admin = String(listPage(ctx(), args));
+  assert.match(admin, /<form class="bulk-form" method="post" action="\/bulk">/);
+  assert.equal((admin.match(/name="id" value="\d+"/g) || []).length, 2);
+  assert.match(admin, /name="status"/);
+  assert.match(admin, /name="category"/);
+  assert.match(admin, /name="location"/);
+  assert.match(admin, /name="held_by"/);
+  assert.match(admin, /name="thanks_to"/);
+  assert.match(admin, /name="for_sale"/);
+  assert.match(admin, /Dejar sin cambios/);
+
+  const reader = String(listPage({ ...ctx(), admin: false }, args));
+  assert.doesNotMatch(reader, /bulk-form/, "a reader has no write affordances");
+  assert.doesNotMatch(reader, /name="id"/);
+  assert.doesNotMatch(reader, /Dejar sin cambios/);
+});
+
 test("the item form collects thanks and the for-sale mark (§8.2)", () => {
   const withValues = String(registerPage(ctx(), { code: "AAAA000000000001", values: { thanks_to: "Ana", for_sale: 1 } }));
   assert.match(withValues, /<input id="thanks_to" name="thanks_to"[^>]*value="Ana"/);

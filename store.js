@@ -157,6 +157,34 @@ export function createStore(db, { log } = {}) {
     return stmt.byId.get(id);
   }
 
+  /** Columns the list's bulk form may change (§8.4a); everything else stays put. */
+  const BULK_FIELDS = ["status", "category", "location", "held_by", "thanks_to", "for_sale"];
+
+  /**
+   * Apply a partial field set to several live items in one transaction. Fields
+   * absent from `fields` are left untouched, so a blank bulk form input means
+   * "unchanged", not "clear". Returns how many rows were updated.
+   */
+  function bulkUpdate(ids, fields, actor) {
+    const cols = BULK_FIELDS.filter((k) => fields[k] !== undefined);
+    if (!cols.length) return 0;
+    const now = nowIso();
+    const run = db.prepare(
+      `UPDATE items SET ${cols.map((k) => `${k} = ?`).join(", ")}, updated_at = ? WHERE id = ? AND deleted_at IS NULL`,
+    );
+    return tx(() => {
+      let n = 0;
+      for (const id of ids) {
+        const before = stmt.byId.get(id);
+        if (!before || before.deleted_at) continue;
+        run.run(...cols.map((k) => fields[k]), now, id);
+        audit(before.code, "bulk_update", actor, before, Object.fromEntries(cols.map((k) => [k, fields[k]])), now);
+        n++;
+      }
+      return n;
+    });
+  }
+
   /** Photos of an item, oldest first (§8.8). The panel shows them in this order. */
   const photosOf = (itemId) => stmt.photosOf.all(itemId);
 
@@ -327,6 +355,7 @@ export function createStore(db, { log } = {}) {
     setStatus,
     bumpQty,
     setQty,
+    bulkUpdate,
     photosOf,
     addPhoto,
     replacePhoto,

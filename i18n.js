@@ -185,6 +185,24 @@ export const STRINGS = {
   "list.photo_none": { en: "No photos", es: "Sin fotos" },
   "list.photo_lost": { en: "Photo files missing ({missing} of {total})", es: "Faltan fotos ({missing} de {total})" },
 
+  "bulk.title": { en: "Bulk edit", es: "Edición por lotes" },
+  "bulk.hint": {
+    en: "Tick the items above, then fill only the fields to change.",
+    es: "Marca las cosas de arriba y llena solo los campos que quieras cambiar.",
+  },
+  "bulk.unchanged": { en: "Leave unchanged", es: "Dejar sin cambios" },
+  "bulk.select_all": { en: "Select all on this page", es: "Seleccionar todo en esta página" },
+  "bulk.pick": { en: "Select {name}", es: "Seleccionar {name}" },
+  "bulk.sale_yes": { en: "Mark for sale", es: "Poner en venta" },
+  "bulk.sale_no": { en: "Remove from sale", es: "Quitar de venta" },
+  "bulk.apply": { en: "Apply to selected", es: "Aplicar a las seleccionadas" },
+  "bulk.none": { en: "Select at least one item.", es: "Selecciona al menos una cosa." },
+  "bulk.no_fields": {
+    en: "Choose at least one field to change.",
+    es: "Elige al menos un campo para cambiar.",
+  },
+  "bulk.done": { en: "Updated {count} items.", es: "Se actualizaron {count} cosas." },
+
   "codes.title": { en: "Print stickers", es: "Imprimir etiquetas" },
   "codes.count": { en: "How many?", es: "¿Cuántas?" },
   "codes.new_sheet": { en: "New sheet", es: "Hoja nueva" },

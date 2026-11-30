@@ -503,6 +503,17 @@
     });
   }
 
+  // §8.4a: one checkbox ticks every row picker on the page.
+  function wireBulk() {
+    var all = document.querySelectorAll("[data-bulk-all]");
+    for (var i = 0; i < all.length; i++) {
+      all[i].addEventListener("change", function (ev) {
+        var boxes = document.querySelectorAll('form.bulk-form input[name="id"]');
+        for (var j = 0; j < boxes.length; j++) boxes[j].checked = ev.currentTarget.checked;
+      });
+    }
+  }
+
   // Print button: the sheet is already laid out for A4 (§8.7).
   var printBtn = document.querySelector("button[data-print]");
   if (printBtn) printBtn.addEventListener("click", function () { window.print(); });
@@ -521,4 +532,5 @@
   wireUnsavedPhotos();
   wireCombo();
   wireRadioChips();
+  wireBulk();
 })();

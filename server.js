@@ -48,6 +48,8 @@ const SESSION_TTL_S = 8 * 60 * 60;
 const TX_TTL_S = 10 * 60;
 const PAGE_SIZE = 50;
 const MAX_QTY = 100000;
+// The bulk form is one page of the list (50 rows); the cap only stops a hand-made POST.
+const MAX_BULK = 500;
 // A photo upload is the only large body: 8 MB of bytes plus multipart overhead,
 // with room for the phone's base64 fallback (~4/3 of the image).
 // Several photos can arrive in one register post (§8.8): 8 x 8 MB would be 64 MB, so
@@ -350,7 +352,16 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
     const rows = store.listLive({ ...opts, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE });
     const photoWarnings = session ? await listPhotoWarnings(rows) : null;
-    sendHtml(req, res, 200, V.listPage(c, { rows, total, page, pages, filters: { q, category, status }, photoWarnings }));
+    const bulk = url.searchParams.get("bulk") || "";
+    const flash =
+      bulk === "none"
+        ? { key: "bulk.none" }
+        : bulk === "fields"
+          ? { key: "bulk.no_fields" }
+          : /^\d+$/.test(bulk)
+            ? { key: "bulk.done", count: Number(bulk) }
+            : null;
+    sendHtml(req, res, 200, V.listPage(c, { rows, total, page, pages, filters: { q, category, status }, photoWarnings, flash }));
   }
 
   function handleScan(req, res, session, url, codeParam) {
@@ -564,6 +575,31 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     if (wantsJson) return sendJson(req, res, 200, { qty: updated.qty });
     const flash = hasDelta ? `?flash=${encodeURIComponent(form.delta)}` : "";
     redirect(res, `/r/${item.code.toLowerCase()}${flash}`);
+  }
+
+  /**
+   * §8.4a: the list's row checkboxes plus one partial field set. Empty inputs mean
+   * "leave unchanged", so a bulk move cannot accidentally blank a column; at least
+   * one pick and one field are required.
+   */
+  function postBulk(req, res, session, { form }) {
+    const ids = [...new Set(asList(form.id).map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0))].slice(0, MAX_BULK);
+    const text = (k, max) => String(form[k] ?? "").trim().slice(0, max);
+    const fields = {};
+    if (STATUSES.includes(form.status)) fields.status = form.status;
+    const category = text("category", 100);
+    if (category) fields.category = category;
+    for (const [k, max] of [["location", 200], ["held_by", 200], ["thanks_to", 200]]) {
+      const v = text(k, max);
+      if (v) fields[k] = v;
+    }
+    if (form.for_sale === "1") fields.for_sale = 1;
+    else if (form.for_sale === "0") fields.for_sale = 0;
+    if (!ids.length) return redirect(res, "/?bulk=none");
+    if (!Object.keys(fields).length) return redirect(res, "/?bulk=fields");
+    const n = store.bulkUpdate(ids, fields, session.sub);
+    log("info", "item.bulk_update", { count: n, fields: Object.keys(fields), actor: session.sub });
+    redirect(res, `/?bulk=${n}`);
   }
 
   function postRebind(req, res, session, { code: codeParam, form }) {
@@ -834,6 +870,7 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     ["POST", "/r/:code/restore", postRestore, "member"],
     ["GET", "/photo/:code/:photo", (req, res, s, url, p) => handlePhoto(req, res, s, url, p), "member"],
     ["POST", "/items/new", postItemsNew, "member"],
+    ["POST", "/bulk", postBulk, "member"],
     ["GET", "/add", (req, res, s, url) => handleAdd(req, res, s, url), "member"],
     ["GET", "/manifest.webmanifest", (req, res, s, url) => handleRootFile(req, res, url.pathname), "anon"],
     ["GET", "/sw.js", (req, res, s, url) => handleRootFile(req, res, url.pathname), "anon"],

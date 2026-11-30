@@ -296,6 +296,62 @@ test("the public list is the shop window: only for-sale items, plus a login offe
   }
 });
 
+test("bulk edit applies chosen fields to the picked rows only", async () => {
+  const c = await login("admin");
+  const [lampCode, cableCode] = codesOf(await c("/codes?n=2"));
+  await c(
+    `/r/${lampCode}/register`,
+    form({ _csrf: csrfOf(await c(`/r/${lampCode}`)), name: "Bulk lamp", category: "lamp", qty: "1" }),
+  );
+  await c(
+    `/r/${cableCode}/register`,
+    form({ _csrf: csrfOf(await c(`/r/${cableCode}`)), name: "Bulk cable", category: "cable", qty: "1" }),
+  );
+
+  const home = await c("/?q=Bulk");
+  const token = csrfOf(home);
+  const ids = [...home.text.matchAll(/name="id" value="(\d+)"/g)].map((m) => m[1]);
+  assert.equal(ids.length, 2, "both rows are pickable");
+  // Rows come newest-first, so find the lamp's own checkbox instead of guessing.
+  const lampRow = home.text.split("<tr>").find((r) => r.includes("Bulk lamp")) || "";
+  const lampId = (lampRow.match(/name="id" value="(\d+)"/) || [])[1];
+  assert.ok(lampId, "the lamp row carries its id");
+
+  // Change only the lamp: a category, a location, a status and the sale flag.
+  const moved = await c(
+    "/bulk",
+    form({ _csrf: token, id: lampId, category: "moved", location: "Shelf 9", status: "broken", for_sale: "1" }),
+  );
+  assert.equal(moved.status, 302);
+  assert.equal(moved.headers.get("location"), "/?bulk=1");
+
+  const lamp = await c(`/r/${lampCode}`);
+  assert.match(lamp.text, /badge broken/);
+  assert.match(lamp.text, /Shelf 9/);
+  assert.match(lamp.text, /Available for sale/);
+  assert.match(lamp.text, /moved/);
+  const cable = await c(`/r/${cableCode}`);
+  assert.doesNotMatch(cable.text, /Shelf 9/, "the unpicked row is untouched");
+  assert.match(cable.text, /badge available/);
+
+  // The empty inputs meant "unchanged", not "clear".
+  assert.match(lamp.text, /Bulk lamp/);
+
+  // A bulk POST needs a pick and at least one field; both send you back with a hint.
+  assert.equal((await c("/bulk", form({ _csrf: token, category: "x" }))).headers.get("location"), "/?bulk=none");
+  assert.equal((await c("/bulk", form({ _csrf: token, id: ids[0] }))).headers.get("location"), "/?bulk=fields");
+
+  // Readers still cannot write, even with a valid CSRF token.
+  const member = await login("member");
+  const memberToken = csrfOf(await member("/"));
+  const denied = await member("/bulk", form({ _csrf: memberToken, id: ids[1], category: "hacked" }));
+  assert.equal(denied.status, 403);
+
+  // And the newly marked item joins the public shop window.
+  const pub = await (await client()("/?q=Bulk lamp")).text;
+  assert.match(pub, /Bulk lamp/);
+});
+
 test("name, category and location share one suggestion mechanism", async () => {
   const c = await login("admin");
   // The edit form is the same formFields() as the register form, and it is the

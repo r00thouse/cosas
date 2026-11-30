@@ -656,7 +656,7 @@ a redirect. All HTML responses are `text/html; charset=utf-8`.
 
 | # | Route | Auth | Behavior |
 |---|---|---|---|
-| 1 | `GET /` | anon | Item list: search + filters + 50/page. Anon sees only the §8.3 public subset per row (name, category, status, location, qty) and no actions; anon `q` searches name, category and location only. |
+| 1 | `GET /` | anon | Item list: search + filters + 50/page. Anon sees only `for_sale = 1` rows and gets a "you are not logged in" notice with a login button; members and admins see the whole inventory. Anon rows show only the §8.3 public subset (name, category, status, location) and no actions; anon `q` searches name, category and location only. |
 | 2 | `GET /login` | anon | Start OIDC (§4.3). Optional `?next=` (allowlisted to `/` and `/r/*`, §10.3). |
 | 3 | `GET /oidc/callback` | anon | Finish OIDC, set session, redirect. |
 | 4 | `POST /logout` | member | Clear session, 302 `/`. |
@@ -670,6 +670,7 @@ a redirect. All HTML responses are `text/html; charset=utf-8`.
 | 12 | `POST /r/:code/delete` | member | Soft delete (confirm on the page, no `confirm()`). |
 | 13 | `POST /r/:code/restore` | member | Restore a soft-deleted item (via the 410 page). |
 | 14 | `POST /items/new` | member | Generate one fresh random code and `302 → /r/<new>`, which renders the **register form** for it. Creates no row. |
+| 14a | `POST /bulk` | member | Bulk edit (§8.4a): repeated `id` picks plus optional `status`, `category`, `location`, `held_by`, `thanks_to`, `for_sale`. Empty/absent inputs stay unchanged. No pick → `302 /?bulk=none`; no field → `302 /?bulk=fields`; success → `302 /?bulk=<count>`. |
 | 15 | `GET /codes` | member | No `n` → the count form. With `n` → the print sheet (§8.7). `n` outside 1–500 → **422** `err.range`. |
 | 16 | `GET /codes/svg?n=` | member | `image/svg+xml` download of the same sheet (print/archive). |
 | 17 | `GET /export.csv` | member | All non-deleted items + `code, name, category, model, serial, location, status, held_by, thanks_to, for_sale, qty, notes, created_at, updated_at`. `text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="cosas-YYYY-MM-DD.csv"`. Values RFC 4180 quoted; UTF-8 BOM **not** emitted. |
@@ -796,6 +797,27 @@ Anonymous visitors get the plain list: they cannot fix anything.
 price-tag icon next to its name (`sale-icon`, labelled `item.for_sale`). It is a
 plain column on the row already loaded, so it costs no extra query and shows on
 the public list too.
+
+### 8.4a Bulk edit
+
+Admins see a checkbox beside every list row and a collapsed "Bulk edit" panel
+under the table (`<details>`, inside the same `<form method="post" action="/bulk">`).
+Tick rows, fill only the fields to change, submit:
+
+```
+status      select (blank = unchanged)   category    text + datalist
+location    text + datalist              held_by     text
+thanks_to   text                         for_sale    blank | 1 (mark) | 0 (clear)
+```
+
+Blank or missing fields are **left unchanged** — a bulk form never blanks a
+column by accident. `POST /bulk` re-validates `status` against `STATUSES`, trims
+and caps the text fields like `readItemFields()`, dedupes ids, caps the batch at
+500 and updates only live rows. Each changed row bumps `updated_at` and writes
+one `bulk_update` audit entry with the subset of fields applied. The list shows
+the outcome from `?bulk=<count>` (or `none` / `fields`) as a status line.
+Members (non-admins) and anonymous visitors get neither the checkboxes nor the
+form; the route is admin-only like every other write.
 
 ### 8.5 Autocomplete values
 
@@ -1140,6 +1162,8 @@ action.photo_removed, action.photo_replaced
 list.title, list.search_placeholder, list.filter_category, list.filter_status,
 list.filter_all, list.clean, list.empty, list.empty_member, list.range, list.prev,
 list.next, list.scan_hint, list.anon_title, list.anon_detail
+bulk.title, bulk.hint, bulk.unchanged, bulk.select_all, bulk.pick, bulk.sale_yes,
+bulk.sale_no, bulk.apply, bulk.none, bulk.no_fields, bulk.done
 codes.title, codes.count, codes.generate, codes.view, codes.print, codes.new_sheet,
 codes.download_svg, codes.download_sticker, codes.sticker_text
 err.csrf, err.rate_limited, err.code_taken, err.code_invalid, err.field_required,
