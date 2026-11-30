@@ -8,5 +8,6 @@ import * as m5 from "./005_thanks_and_sale.js";
 import * as m6 from "./006_api_tokens.js";
 import * as m7 from "./007_leases.js";
 import * as m8 from "./008_kiosk_scope.js";
+import * as m9 from "./009_members.js";
 
-export default [m1, m2, m3, m4, m5, m6, m7, m8].sort((a, b) => a.version - b.version);
+export default [m1, m2, m3, m4, m5, m6, m7, m8, m9].sort((a, b) => a.version - b.version);

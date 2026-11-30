@@ -35,7 +35,7 @@ test("004 moves items.photo into item_photos without losing a row", () => {
       [{ item_id: 1, name: "7-0123456789ab.jpg" }],
       "the photo row moved and the empty one stayed empty",
     );
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 8);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 9);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -60,7 +60,7 @@ test("005 adds thanks_to and for_sale to an existing database with safe defaults
     const row = db.prepare("SELECT thanks_to, for_sale FROM items WHERE code = ?").get("2h00000000000001");
     assert.equal(row.thanks_to, "", "existing rows have no one to thank");
     assert.equal(row.for_sale, 0, "existing rows are not on offer");
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 8);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 9);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -87,7 +87,7 @@ test("006 adds an empty api_tokens table without touching items", () => {
     );
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM api_tokens").get().n, 0, "no tokens are invented");
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM items").get().n, 1, "existing items survive");
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 8);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 9);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

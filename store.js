@@ -39,13 +39,23 @@ export function createStore(db, { log } = {}) {
     audit: db.prepare("INSERT INTO items_audit (code, action, actor, before, after, at) VALUES (?, ?, ?, ?, ?, ?)"),
     // Leases (§8.14).
     insertLease: db.prepare(`INSERT INTO leases
-      (item_id, code, qty, borrower, actor, channel, token_id, started_at, due_at, notes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      (item_id, code, qty, borrower, actor, channel, token_id, started_at, due_at, notes, member_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     leaseById: db.prepare("SELECT * FROM leases WHERE id = ?"),
     openLeases: db.prepare("SELECT * FROM leases WHERE item_id = ? AND returned_at IS NULL ORDER BY started_at, id"),
     itemLeases: db.prepare("SELECT * FROM leases WHERE item_id = ? ORDER BY started_at DESC, id DESC LIMIT ?"),
     countOpen: db.prepare("SELECT count(*) AS n FROM leases WHERE item_id = ? AND returned_at IS NULL"),
     closeLease: db.prepare("UPDATE leases SET returned_at = ?, returned_by = ?, return_channel = ? WHERE id = ?"),
+    // Members (§8.15): the set of people who have completed an OIDC login.
+    upsertMember: db.prepare(`INSERT INTO members (sub, username, display_name, last_login_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(sub) DO UPDATE SET
+        username      = excluded.username,
+        display_name  = excluded.display_name,
+        last_login_at = excluded.last_login_at,
+        updated_at    = excluded.updated_at`),
+    memberById: db.prepare("SELECT * FROM members WHERE id = ?"),
+    memberBySub: db.prepare("SELECT * FROM members WHERE sub = ?"),
   };
 
   function audit(code, action, actor, before, after, at) {
@@ -332,7 +342,7 @@ export function createStore(db, { log } = {}) {
    * borrower, and the `leases` row is the durable record. Throws `Conflict` with
    * a machine-readable code the callers map to their own errors.
    */
-  function startLease(itemId, { qty = 1, borrower, hours, actor, channel, tokenId = null, notes = "" }) {
+  function startLease(itemId, { qty = 1, borrower, hours, actor, channel, tokenId = null, notes = "", memberId = null }) {
     if (!LEASE_CHANNELS.includes(channel)) throw new Conflict("bad_channel");
     const name = String(borrower ?? "").trim().slice(0, 100);
     if (!name) throw new Conflict("borrower_required");
@@ -361,10 +371,11 @@ export function createStore(db, { log } = {}) {
         now,
         due,
         String(notes ?? "").slice(0, 4000),
+        memberId,
       );
       const id = Number(r.lastInsertRowid);
       db.prepare("UPDATE items SET qty = qty - ?, status = 'in_use', held_by = ?, updated_at = ? WHERE id = ?").run(n, name, now, item.id);
-      audit(item.code, "lease", actor, null, { id, qty: n, borrower: name, due_at: due, channel }, now);
+      audit(item.code, "lease", actor, null, { id, qty: n, borrower: name, due_at: due, channel, member_id: memberId }, now);
       return stmt.leaseById.get(id);
     });
   }
@@ -427,6 +438,41 @@ export function createStore(db, { log } = {}) {
 
   /** Open loans whose promise has passed — the number behind the overdue badge. */
   const countOverdue = () => db.prepare("SELECT count(*) AS n FROM leases WHERE returned_at IS NULL AND due_at < ?").get(nowIso()).n;
+
+  // ------------------------------------------------------------ members §8.15
+
+  /**
+   * Record a completed OIDC login (§8.15). The `sub` is the identity; every other
+   * field is refreshed from the claims on each login. `now` defaults to the clock
+   * so the API tests can pin it.
+   */
+  function upsertMember({ sub, username = "", displayName, now = nowIso() }) {
+    const key = String(sub ?? "").trim();
+    if (!key) throw new Conflict("sub_required");
+    const name = String(displayName ?? "").trim().slice(0, 100);
+    if (!name) throw new Conflict("display_name_required");
+    stmt.upsertMember.run(key, String(username ?? "").slice(0, 100), name, now, now, now);
+    return stmt.memberBySub.get(key) || null;
+  }
+
+  const memberById = (id) => stmt.memberById.get(Number(id)) || null;
+  const memberBySub = (sub) => stmt.memberBySub.get(String(sub)) || null;
+
+  /** One page of members (§8.15), name order; `q` matches name or username. */
+  function listMembers(opts = {}) {
+    const where = [];
+    const args = [];
+    if (opts.q) {
+      where.push("(display_name LIKE ? ESCAPE '\\' OR username LIKE ? ESCAPE '\\')");
+      const pat = `%${escapeLike(opts.q)}%`;
+      args.push(pat, pat);
+    }
+    const filter = where.length ? `FROM members WHERE ${where.join(" AND ")}` : "FROM members";
+    if (opts.count) return db.prepare(`SELECT count(*) AS n ${filter}`).get(...args).n;
+    return db
+      .prepare(`SELECT id, display_name, username, last_login_at ${filter} ORDER BY display_name COLLATE NOCASE, id LIMIT ? OFFSET ?`)
+      .all(...args, opts.limit || 50, opts.offset || 0);
+  }
 
   /** Total number of non-deleted items. */
   const countLive = () => db.prepare("SELECT count(*) AS n FROM items WHERE deleted_at IS NULL").get().n;
@@ -497,6 +543,11 @@ export function createStore(db, { log } = {}) {
     countLive,
     countFiltered,
     distinct,
+    // Members (§8.15).
+    upsertMember,
+    memberById,
+    memberBySub,
+    listMembers,
     // Leases (§8.14).
     startLease,
     returnLease,
