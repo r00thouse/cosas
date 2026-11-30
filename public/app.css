@@ -96,6 +96,7 @@ nav form { display: inline; }
   white-space: nowrap;
 }
 .nav-main { order: 2; flex: 1 1 auto; }
+.nav-main > * + * { margin-left: 0.4rem; }
 .nav-account { order: 3; font-size: 0.9rem; }
 .nav-account > * + * { margin-left: 0.75rem; }
 .lang { display: inline-flex; }
@@ -440,6 +441,7 @@ nav .whoami .role-member { color: var(--muted); }
   .top { margin-bottom: 0.85rem; }
   .top nav + nav { margin-left: 0; }
   .nav-main { display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem; }
+  .nav-main > * + * { margin-left: 0; }
   .nav-main a { justify-content: center; text-align: center; min-width: 0; white-space: normal; padding: 0.3rem 0.5rem; }
   .top .brand { font-size: 1.4rem; }
   /* Phone: brand, then who/language centered under it, then the menu grid. */
