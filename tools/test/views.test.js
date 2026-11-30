@@ -78,6 +78,8 @@ test("anonymous list says you are logged out and offers the login door", () => {
   assert.match(anon, /class="button primary" href="\/login"/);
   assert.doesNotMatch(anon, /name="_csrf"/);
   assert.doesNotMatch(String(listPage(ctx(), args)), /No iniciaste sesión/, "signed-in readers do not see the notice");
+  const empty = String(listPage({ ...ctx(), session: null, member: false, admin: false, csrf: "" }, { rows: [], total: 0, page: 1, pages: 1, filters: {} }));
+  assert.match(empty, /No hay cosas en venta/, "an empty public list does not claim the inventory is empty");
 });
 
 test("admins get row pickers and a partial bulk form; readers do not", () => {

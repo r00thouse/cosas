@@ -190,7 +190,7 @@ ${flash ? html`<p class="hint" role="status">${t(flash.key, flash.count === unde
   ${filters.q || filters.category || filters.status ? html`<a class="button" href="/">${t("list.clean")}</a>` : raw("")}
 </form>
 ${rows.length === 0
-  ? html`<p>${t("list.empty")} ${admin ? html`<a href="/codes">${t("list.empty_member")}</a>` : raw("")}</p>`
+  ? html`<p>${member ? t("list.empty") : t("list.empty_public")} ${admin ? html`<a href="/codes">${t("list.empty_member")}</a>` : raw("")}</p>`
   : admin
     ? html`<form class="bulk-form" method="post" action="/bulk">${table}${bulkPanel(c)}</form>`
     : table}

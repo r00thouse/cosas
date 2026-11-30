@@ -177,6 +177,7 @@ export const STRINGS = {
   "list.filter_all": { en: "All", es: "Todo" },
   "list.clean": { en: "Clear", es: "Limpiar" },
   "list.empty": { en: "No items yet.", es: "Todavía no hay cosas." },
+  "list.empty_public": { en: "No items are for sale.", es: "No hay cosas en venta." },
   "list.empty_member": { en: "Print stickers and start with the shelves.", es: "Imprime etiquetas y empieza por los estantes." },
   "list.range": { en: "{from}–{to} of {total}", es: "{from}–{to} de {total}" },
   "list.prev": { en: "Previous", es: "Anterior" },

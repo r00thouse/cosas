@@ -782,7 +782,8 @@ are logged out and a button to `/login`. Signed-in members and admins see the
 whole inventory. Case-insensitive via `LIKE … ESCAPE '\'` with `%`,
 `_`, `\` escaped. Pagination `?page=N` (50 rows), footer with prev/next and
 "1–50 of 213". Empty state: a translated hint plus, for members, a
-"print stickers" link. Sorting: `updated_at DESC`, fixed — no sort UI in v1.
+"print stickers" link; anonymous visitors get "No items are for sale."
+Sorting: `updated_at DESC`, fixed — no sort UI in v1.
 
 **Photo integrity hint (§8.8), signed-in readers only.** Each row's name carries
 a warning icon when the item has no photos at all (muted triangle, "No photos"),
@@ -1160,7 +1161,8 @@ action.rebind, action.rebind_confirm, action.rebind_new_code, action.delete,
 action.delete_confirm, action.restore, action.new_with_new_code, action.photo_saved,
 action.photo_removed, action.photo_replaced
 list.title, list.search_placeholder, list.filter_category, list.filter_status,
-list.filter_all, list.clean, list.empty, list.empty_member, list.range, list.prev,
+list.filter_all, list.clean, list.empty, list.empty_member, list.empty_public,
+list.range, list.prev,
 list.next, list.scan_hint, list.anon_title, list.anon_detail
 bulk.title, bulk.hint, bulk.unchanged, bulk.select_all, bulk.pick, bulk.sale_yes,
 bulk.sale_no, bulk.apply, bulk.none, bulk.no_fields, bulk.done
