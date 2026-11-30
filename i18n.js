@@ -290,6 +290,16 @@ export const STRINGS = {
     en: "Can start and close loans from the hackerspace tablet, and nothing else.",
     es: "Puede iniciar y cerrar préstamos desde la tableta del espacio, y nada más.",
   },
+  "tokens.setup_title": { en: "Tablet setup code", es: "Código de instalación de la tableta" },
+  "tokens.setup_hint": {
+    en: "Scan this with the tablet once. It carries the server address and the token.",
+    es: "Escanéalo con la tableta una vez. Lleva la dirección del servidor y el token.",
+  },
+  "tokens.setup_warning": {
+    en: "This QR contains a credential. Scan it on the tablet now; do not screenshot or share it.",
+    es: "Este QR contiene una credencial. Escanéalo en la tableta ahora; no lo captures ni lo compartas.",
+  },
+  "tokens.setup_text": { en: "Or paste this text into the tablet:", es: "O pegá este texto en la tableta:" },
 
   "leases.title": { en: "Loans", es: "Préstamos" },
   "leases.intro": {

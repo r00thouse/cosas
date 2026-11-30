@@ -828,6 +828,16 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
 
   // ------------------------------------------------------------- tokens (§8.13)
 
+  /**
+   * The tablet's one-shot setup payload: the server address and the credential in a
+   * single string the QR can carry. Percent-encoded, so a slash in the base URL or a
+   * base64url token character never breaks parsing on the other side.
+   */
+  function setupPayload(token) {
+    const base = `${cfg.publicOrigin}/api/v1`;
+    return `cosas://setup?v=1&url=${encodeURIComponent(base)}&token=${encodeURIComponent(token)}&kiosk=1`;
+  }
+
   function handleTokens(req, res, session, url) {
     const c = ctxFor(req, session, {
       revokedId: Number(url.searchParams.get("revoked")) || 0,
@@ -847,7 +857,10 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     log("info", "api_token.create", { id: made.row.id, name, scope, actor: session.sub });
     // The plaintext exists only in this response: it is not stored, so it cannot be
     // shown again. Rendering instead of redirecting keeps it in the one page.
-    const c = ctxFor(req, session, { tokenList: tokens.list(), createdToken: made.token, createdRow: made.row });
+    // A kiosk token additionally gets a one-time setup payload for the tablet (§8.13);
+    // it is built from this response only and never persisted.
+    const setup = scope === "kiosk" ? setupPayload(made.token) : null;
+    const c = ctxFor(req, session, { tokenList: tokens.list(), createdToken: made.token, createdRow: made.row, setupPayload: setup });
     sendHtml(req, res, 201, V.tokensPage(c));
   }
 
@@ -925,6 +938,17 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
           }
         : {}),
     });
+    // §8.15: remember who signed in so the tablet can lend by name. A member row
+    // is a convenience, never a gate: if the upsert fails the login still lands.
+    try {
+      store.upsertMember({
+        sub: claims.sub,
+        username: memberUsername(claims.claims),
+        displayName: memberDisplayName(claims),
+      });
+    } catch (e) {
+      log("error", "member.upsert_failed", { sub: claims.sub, error: e.message });
+    }
     redirect(res, safeNext(typeof tx.next === "string" ? tx.next : "/"), [
       clearTx,
       setCookie(COOKIE.session, sessions.issue(claims), { maxAge: SESSION_TTL_S }),
@@ -1191,6 +1215,24 @@ function cookie(req, name) {
     }
   }
   return null;
+}
+
+/** §8.15: the username claim, or "" when the IdP has none. */
+function memberUsername(claims) {
+  const v = claims && claims.preferred_username;
+  return typeof v === "string" ? v.trim().slice(0, 100) : "";
+}
+
+/**
+ * §8.15: the name shown on the tablet. Prefer the full name, then the username,
+ * then the email, then the subject; always trimmed and capped at 100 characters.
+ */
+function memberDisplayName(claims) {
+  const raw = claims?.claims || {};
+  for (const v of [raw.name, claims?.name, raw.preferred_username, raw.email, claims?.sub]) {
+    if (typeof v === "string" && v.trim()) return v.trim().slice(0, 100);
+  }
+  return String(claims?.sub ?? "").slice(0, 100);
 }
 
 /** Same-origin path from Referer, for `GET /lang/:lang` (§8 route 5). */

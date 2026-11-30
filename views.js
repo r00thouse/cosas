@@ -671,7 +671,7 @@ ${stickerLines(s.code)[1]}</div>
 }
 
 /** API token management (§8.13): create, see the list, revoke. Admins only. */
-export function tokensPage(c) {  const { t, admin, tokenList = [], createdToken, createdRow, tokenError, revokedId } = c;
+export function tokensPage(c) {  const { t, admin, tokenList = [], createdToken, createdRow, tokenError, revokedId, setupPayload } = c;
   const api = "/api/v1";
   const created = createdToken
     ? html`<section class="panel token-created">
@@ -683,6 +683,17 @@ export function tokensPage(c) {  const { t, admin, tokenList = [], createdToken,
 </div>
 <p class="hint">${t("tokens.auth_hint")}</p>
 <div class="code-panel"><code class="code readonly">curl -H "Authorization: Bearer ${createdToken}" /api/v1/me</code></div>
+${setupPayload ? html`<div class="token-setup">
+  <h3>${t("tokens.setup_title")}</h3>
+  <p class="hint">${t("tokens.setup_hint")}</p>
+  <div class="token-qr" data-setup-qr>${raw(matrixToSvg(qrMatrix(setupPayload, "M"), { px: 180, quiet: 4, title: t("tokens.setup_title") }))}</div>
+  <p class="warning">${t("tokens.setup_warning")}</p>
+  <p class="hint">${t("tokens.setup_text")}</p>
+  <div class="code-panel">
+    <code class="code readonly" data-setup-payload>${setupPayload}</code>
+    <button type="button" class="primary" data-copy="${setupPayload}" data-copied-label="${t("tokens.copied")}">${t("tokens.copy")}</button>
+  </div>
+</div>` : raw("")}
 </section>`
     : raw("");
 

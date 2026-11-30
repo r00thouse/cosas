@@ -300,6 +300,13 @@ dl.item dd { margin: 0; white-space: pre-wrap; overflow-wrap: break-word; }
 .token-created .code-panel .code + button { margin-top: 0; }
 table.tokens code { font-size: 0.9rem; }
 .token-form input#token-name { max-width: 24rem; }
+/* One-time tablet setup (§8.13): the QR and the paste-able payload, with the
+   credential warning loud enough to read before scanning. */
+.token-setup { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.token-setup h3 { margin: 0 0 0.4rem; }
+.token-qr { width: 180px; height: 180px; margin: 0 0 0.5rem; }
+.token-qr svg { display: block; width: 180px; height: 180px; background: #fff; border-radius: 6px; }
+.token-setup .warning { color: var(--bad); font-weight: 600; }
 
 /* Loans (§8.14): the open loans above the lend form, the history folded below. */
 .loan-list, .loan-history { list-style: none; margin: 0 0 0.75rem; padding: 0; }
