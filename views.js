@@ -132,6 +132,12 @@ export function listPage(c, { rows, total, page, pages, filters, categories, loc
   const body = html`
 <h1>${t("nav.home")}</h1>
 <p class="subtitle">${t("app.subtitle")}</p>
+${member
+  ? raw("")
+  : html`<section class="notice" aria-labelledby="anon-title">
+<p><strong id="anon-title">${t("list.anon_title")}</strong> ${t("list.anon_detail")}</p>
+<p><a class="button primary" href="/login">${t("nav.login")}</a></p>
+</section>`}
 <form class="filters" method="get" action="/">
   <div><label for="q">${t("list.search_placeholder")}</label>
     <input id="q" name="q" type="search" value="${filters.q || ""}" placeholder="${t("list.scan_hint")}"></div>

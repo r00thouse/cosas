@@ -167,6 +167,11 @@ export const STRINGS = {
   "action.photo_replaced": { en: "Photo replaced.", es: "Foto reemplazada." },
 
   "list.search_placeholder": { en: "Search", es: "Buscar" },
+  "list.anon_title": { en: "You are not logged in", es: "No iniciaste sesión" },
+  "list.anon_detail": {
+    en: "The public list shows only items available for sale. Log in to see the whole inventory.",
+    es: "La lista pública muestra solo las cosas en venta. Inicia sesión para ver todo el inventario.",
+  },
   "list.filter_category": { en: "Category", es: "Categoría" },
   "list.filter_status": { en: "Status", es: "Estado" },
   "list.filter_all": { en: "All", es: "Todo" },

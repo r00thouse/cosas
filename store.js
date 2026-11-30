@@ -308,6 +308,8 @@ export function createStore(db, { log } = {}) {
       where.push("status = ?");
       args.push(opts.status);
     }
+    // Anonymous visitors only get the public shop window (§8.4).
+    if (opts.forSale) where.push("for_sale = 1");
     const filter = `FROM items WHERE ${where.join(" AND ")}`;
     if (opts.count) return db.prepare(`SELECT count(*) AS n ${filter}`).get(...args).n;
     return db

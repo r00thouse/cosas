@@ -267,6 +267,35 @@ test("print sheet, register through the sticker URL, then edit/qty/status", asyn
 
 });
 
+test("the public list is the shop window: only for-sale items, plus a login offer", async () => {
+  const c = await login("admin");
+  const [saleCode, privateCode] = codesOf(await c("/codes?n=2"));
+  await c(
+    `/r/${saleCode}/register`,
+    form({ _csrf: csrfOf(await c(`/r/${saleCode}`)), name: "Public lamp", category: "lamp", qty: "1", for_sale: "1" }),
+  );
+  await c(
+    `/r/${privateCode}/register`,
+    form({ _csrf: csrfOf(await c(`/r/${privateCode}`)), name: "Private box", category: "box", qty: "1" }),
+  );
+
+  const anon = client();
+  const pub = await anon("/");
+  assert.equal(pub.status, 200);
+  assert.match(pub.text, /Public lamp/);
+  assert.doesNotMatch(pub.text, /Private box/, "anonymous visitors do not see items that are not for sale");
+  assert.match(pub.text, /You are not logged in/);
+  assert.match(pub.text, /class="button primary" href="\/login"/);
+
+  // Both roles of the private interface see everything, not just the sale shelf.
+  for (const role of ["admin", "member"]) {
+    const page = await (await login(role))("/");
+    assert.match(page.text, /Public lamp/);
+    assert.match(page.text, /Private box/, `${role} sees the whole inventory`);
+    assert.doesNotMatch(page.text, /You are not logged in/);
+  }
+});
+
 test("name, category and location share one suggestion mechanism", async () => {
   const c = await login("admin");
   // The edit form is the same formFields() as the register form, and it is the

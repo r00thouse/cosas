@@ -69,6 +69,17 @@ test("the list drops the quantity column; quantity lives on the item page", () =
   assert.doesNotMatch(html, /data-label="Cantidad"/);
 });
 
+test("anonymous list says you are logged out and offers the login door", () => {
+  const rows = [{ id: 1, code: "AAAA000000000001", name: "En venta", category: "cable", status: "available", location: "", qty: 1, for_sale: 1 }];
+  const args = { rows, total: 1, page: 1, pages: 1, filters: {} };
+  const anon = String(listPage({ ...ctx(), session: null, member: false, admin: false, csrf: "" }, args));
+  assert.match(anon, /No iniciaste sesión/);
+  assert.match(anon, /La lista pública muestra solo las cosas en venta/);
+  assert.match(anon, /class="button primary" href="\/login"/);
+  assert.doesNotMatch(anon, /name="_csrf"/);
+  assert.doesNotMatch(String(listPage(ctx(), args)), /No iniciaste sesión/, "signed-in readers do not see the notice");
+});
+
 test("the item form collects thanks and the for-sale mark (§8.2)", () => {
   const withValues = String(registerPage(ctx(), { code: "AAAA000000000001", values: { thanks_to: "Ana", for_sale: 1 } }));
   assert.match(withValues, /<input id="thanks_to" name="thanks_to"[^>]*value="Ana"/);

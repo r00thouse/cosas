@@ -345,7 +345,7 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     const rawStatus = url.searchParams.get("status") || "";
     const status = STATUSES.includes(rawStatus) ? rawStatus : "";
     const page = Math.max(1, Math.min(100000, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1));
-    const opts = { q, category, status, anon: !session };
+    const opts = { q, category, status, anon: !session, forSale: !session };
     const total = store.countFiltered(opts);
     const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
     const rows = store.listLive({ ...opts, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE });

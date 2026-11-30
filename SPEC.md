@@ -775,7 +775,10 @@ status    exact
             [ Search ] [ clean ]
 ```
 
-Always `deleted_at IS NULL`. Case-insensitive via `LIKE … ESCAPE '\'` with `%`,
+Always `deleted_at IS NULL`. Anonymous visitors additionally require
+`for_sale = 1`: the public list is the shop window, with a notice that says they
+are logged out and a button to `/login`. Signed-in members and admins see the
+whole inventory. Case-insensitive via `LIKE … ESCAPE '\'` with `%`,
 `_`, `\` escaped. Pagination `?page=N` (50 rows), footer with prev/next and
 "1–50 of 213". Empty state: a translated hint plus, for members, a
 "print stickers" link. Sorting: `updated_at DESC`, fixed — no sort UI in v1.
@@ -1136,7 +1139,7 @@ action.delete_confirm, action.restore, action.new_with_new_code, action.photo_sa
 action.photo_removed, action.photo_replaced
 list.title, list.search_placeholder, list.filter_category, list.filter_status,
 list.filter_all, list.clean, list.empty, list.empty_member, list.range, list.prev,
-list.next, list.scan_hint
+list.next, list.scan_hint, list.anon_title, list.anon_detail
 codes.title, codes.count, codes.generate, codes.view, codes.print, codes.new_sheet,
 codes.download_svg, codes.download_sticker, codes.sticker_text
 err.csrf, err.rate_limited, err.code_taken, err.code_invalid, err.field_required,
