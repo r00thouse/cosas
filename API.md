@@ -140,7 +140,7 @@ admin **browser session**; a token is always refused there.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/` | Index: versions, links, endpoint map. No token needed. |
+| `GET` | `/` | Index: versions, links, endpoint map, `capabilities`. No token needed. |
 | `GET` | `/health` | Liveness probe. No token needed. |
 | `GET` | `/docs` | This document, as Markdown. No token needed. |
 | `GET` | `/openapi.json` | OpenAPI 3 description. No token needed. |
@@ -158,6 +158,7 @@ admin **browser session**; a token is always refused there.
 | `POST` | `/items/:code/leases` | Start a loan. |
 | `GET` | `/leases` | The loan book (admin session). |
 | `POST` | `/leases/:id/return` | Close a loan. |
+| `GET` | `/members` | The people who log in (`kiosk`, `write` or admin session). |
 | `GET` | `/items/:code/photos` | List photos. |
 | `POST` | `/items/:code/photos` | Upload one or more photos. |
 | `GET` | `/items/:code/photos/:id` | Photo bytes. |
@@ -168,6 +169,10 @@ admin **browser session**; a token is always refused there.
 | `GET` | `/tokens` | List tokens (admin session). |
 | `POST` | `/tokens` | Create a token (admin session). |
 | `DELETE` | `/tokens/:id` | Revoke a token (admin session). |
+
+The index at `GET /` also carries a `capabilities` array — `members`,
+`member-leases`, `kiosk-open-leases`, `setup-qr` — so a client can tell whether
+this server has the member flow before it uses it.
 
 ### GET /items
 
@@ -285,6 +290,11 @@ must satisfy `0 < hours ≤ 8760`. `qty` defaults to `1` and must not exceed the
 units on the shelf. The answer is `201` with the loan and the updated item, and a
 `Location` header pointing at the loan:
 
+A tablet should send `member_id` instead of `borrower` (see **Members**): the loan
+then records the member's display name and their id. A `kiosk` token **must** use
+`member_id`; sending both is `422`. The loan JSON carries `"member_id"`, `null`
+for a typed name.
+
 ```json
 {
   "lease": {
@@ -292,7 +302,8 @@ units on the shelf. The answer is `201` with the loan and the updated item, and 
     "code_pretty": "2H00-0000-NF6H-9SSF", "qty": 1, "borrower": "Sara",
     "channel": "kiosk", "started_at": "2026-04-19T09:02:55.104Z",
     "due_at": "2026-04-19T13:02:55.104Z", "returned_at": null,
-    "returned_by": null, "return_channel": null, "notes": "", "overdue": false
+    "returned_by": null, "return_channel": null, "notes": "", "member_id": null,
+    "overdue": false
   },
   "item": {"code": "2h000000nf6h9ssf", "qty": 2, "status": "in_use"}
 }
@@ -304,14 +315,15 @@ hint.
 
 | Verb | Path | Who | Does |
 | --- | --- | --- | --- |
-| `POST` | `/items/:code/leases` | `kiosk`, `write`, admin session | Start a loan. |
+| `POST` | `/items/:code/leases` | `kiosk`, `write`, admin session | Start a loan (`member_id`, or `borrower` for `write`/session). |
 | `POST` | `/leases/:id/return` | `kiosk`, `write`, admin session | Close a loan: `{"lease": {…}, "item": {…}}`. |
 | `GET` | `/items/:code/leases` | `write`, admin session | `{"open": [loan], "history": [loan]}` (50 newest). |
+| `GET` | `/items/:code/leases` | `kiosk` | `{"open": [loan]}` only — no history key. |
 | `GET` | `/leases` | admin session | `?state=open\|overdue\|closed\|all`, `q=`, `page`, `per_page`. Answers `{leases, page, per_page, total, pages, overdue}`. |
 
 A **read** token can see the loan fields on items but cannot start or close one:
-that is `403`. A `kiosk` token can only do the two write endpoints above — it is
-refused on `GET /leases`, on `GET /items/:code/leases`, and on every other write.
+that is `403`. A `kiosk` token can start and close loans and read the open loans of
+the item in front of it; it is refused on `GET /leases` and on every other write.
 
 Returning is idempotent in intent but not in effect: the second `POST` to the same
 loan answers `409` with "That loan was already closed.", so a tablet that retries
@@ -321,6 +333,49 @@ after a timeout gets a clear answer rather than a double credit. Unknown ids are
 A loan whose `due_at` has passed keeps `"overdue": true` and stays open; nothing
 expires it automatically. In the web app overdue loans are badged, and the header
 links to `/leases` with the count.
+
+### Members
+
+The people who have logged in to this server at least once. A login upserts one
+row: the OIDC subject (never exposed), the `preferred_username`, a display name
+and the last login time. A member may borrow while the last login is younger than
+30 days — after that the tablet refuses with `409 member_inactive` and they have
+to sign in again.
+
+`GET /members?q=&page=&per_page=` (a `kiosk` or `write` token, or an admin
+session; a `read` token is `403`):
+
+```json
+{
+  "members": [
+    {"id": 7, "display_name": "Ana Pérez", "username": "ana",
+     "can_borrow": true, "last_login_at": "2026-11-30T10:00:00.000Z"}
+  ],
+  "page": 1, "per_page": 50, "total": 1, "pages": 1
+}
+```
+
+`q` is a case-insensitive substring of the display name or username (≤ 100
+chars), `page` is 1-based, `per_page` is 1..200 (default 50), sorted by display
+name. There is no `sub`, email or group in the answer.
+
+Starting a loan for a member:
+
+```bash
+curl -s -X POST "$COSAS/items/$CODE/leases" \
+  -H "Authorization: Bearer $KIOSK_TOKEN" -H "content-type: application/json" \
+  -d '{"member_id": 7, "hours": 4, "qty": 1}'
+```
+
+| What you sent | Answer |
+| --- | --- |
+| `member_id` and `borrower` together | `422` `{fields: {"borrower": "xor member_id"}}` |
+| a kiosk token without `member_id` | `422` `{fields: {"member_id": "required for kiosk"}}` |
+| an id that does not exist | `422` `{fields: {"member_id": "unknown"}}` |
+| a member whose last login is ≥ 30 days old | `409` `member_inactive` |
+
+`write` tokens and admin sessions may still send a typed `borrower`: the web app
+does, and those loans have `"member_id": null`.
 
 ### GET /export.csv
 
@@ -424,18 +479,26 @@ There is no `Idempotency-Key` header. The safe patterns are:
 
 The recommended shape for a fixed tablet in the space:
 
-1. Admin creates a **Tablet (loans only)** token and copies it into the tablet's
-   config. Never into a URL, never into a page served to visitors.
+1. Admin creates a **Tablet (loans only)** token. The one-time page shows a
+   `cosas://setup?v=1&url=…&token=…&kiosk=1` QR — scan it on the tablet once; it
+   carries the API base and the token. Do not screenshot or share it, and never
+   put the token in a URL served to visitors.
 2. The tablet is the only client that closes loans. A phone can start one; only
    the tablet (or an admin in the web app) can mark it returned.
-3. The tablet does not log anyone in. It asks for a name and sends it as
-   `borrower`, so the loan book says who has the thing.
+3. The tablet does not log anyone in: it lists `GET /members`, the person picks
+   themselves, and the loan is started with their `member_id`.
 
 ```bash
+# who can borrow?
+curl -s "$COSAS/members?q=ana" -H "Authorization: Bearer $KIOSK_TOKEN"
+
 # lend
 curl -s -X POST "$COSAS/items/$CODE/leases" \
   -H "Authorization: Bearer $KIOSK_TOKEN" -H "content-type: application/json" \
-  -d '{"borrower":"Sara","hours":4,"qty":1}'
+  -d '{"member_id":7,"hours":4,"qty":1}'
+
+# what is out on this item? (open loans only)
+curl -s "$COSAS/items/$CODE/leases" -H "Authorization: Bearer $KIOSK_TOKEN"
 
 # take it back: the id comes from the answer above, or from a local list
 curl -s -X POST "$COSAS/leases/12/return" \

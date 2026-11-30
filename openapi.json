@@ -46,7 +46,11 @@
     },
     {
       "name": "loans",
-      "description": "Lending and returns. `kiosk` tokens may only use the two POST endpoints here."
+      "description": "Lending and returns. `kiosk` tokens start and close loans and read one item's open loans."
+    },
+    {
+      "name": "members",
+      "description": "The people who log in, for the tablet's picker"
     }
   ],
   "components": {
@@ -159,6 +163,15 @@
         "name": "q",
         "in": "query",
         "description": "Free text over the borrower name, the sticker code and the item name.",
+        "schema": {
+          "type": "string",
+          "maxLength": 100
+        }
+      },
+      "memberQ": {
+        "name": "q",
+        "in": "query",
+        "description": "Case-insensitive substring of the display name or the username.",
         "schema": {
           "type": "string",
           "maxLength": 100
@@ -690,6 +703,11 @@
           "overdue": {
             "type": "boolean",
             "description": "True while the loan is open and past `due_at`. Nothing expires it automatically."
+          },
+          "member_id": {
+            "type": "integer",
+            "nullable": true,
+            "description": "The member who took it; `null` for a typed name (the web and phone flows, and old loans)."
           }
         }
       },
@@ -700,7 +718,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 100,
-            "description": "Who takes it. Defaults to the signed-in name for an admin browser session; required for a token."
+            "description": "Who takes it, for a `write` token or an admin session. Defaults to the signed-in name for a session; required for a `write` token. Send it alone: with `member_id` it is `422`."
           },
           "hours": {
             "type": "number",
@@ -717,6 +735,11 @@
           "notes": {
             "type": "string",
             "maxLength": 4000
+          },
+          "member_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The member who takes it, from `GET /members`. Required for a `kiosk` token; exclusive with `borrower`. An unknown id is `422`, a member who has not logged in for 30 days is `409 member_inactive`."
           }
         }
       },
@@ -744,6 +767,54 @@
           "overdue": {
             "type": "integer",
             "description": "Open loans past their due time, over the whole book."
+          }
+        }
+      },
+      "Member": {
+        "type": "object",
+        "description": "A person who has completed an OIDC login on this server.",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "display_name": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "username": {
+            "type": "string",
+            "description": "`preferred_username`, or `\"\"` when the identity provider has none."
+          },
+          "can_borrow": {
+            "type": "boolean",
+            "description": "True while the last login is younger than 30 days. Exactly 30 days is already false."
+          },
+          "last_login_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "MemberPage": {
+        "type": "object",
+        "properties": {
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Member"
+            }
+          },
+          "page": {
+            "type": "integer"
+          },
+          "per_page": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "pages": {
+            "type": "integer"
           }
         }
       }
@@ -787,6 +858,13 @@
                     "scope": {
                       "type": "string",
                       "nullable": true
+                    },
+                    "capabilities": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "What this server can do beyond the base v1: `members`, `member-leases`, `kiosk-open-leases`, `setup-qr`."
                     },
                     "endpoints": {
                       "type": "object",
@@ -1913,7 +1991,7 @@
           "loans"
         ],
         "summary": "Open loans and history for one item",
-        "description": "Admin session or a `write` token. A `kiosk` token is refused.",
+        "description": "An admin session or a `write` token gets `{open, history}` (the 50 newest closed loans). A `kiosk` token gets `{open}` only, with no `history` key. A `read` token is refused.",
         "responses": {
           "200": {
             "description": "Open loans first, then the 50 newest closed ones.",
@@ -1955,7 +2033,7 @@
           "loans"
         ],
         "summary": "Lend this item",
-        "description": "Needs `write` or `kiosk` scope. Drops the item's `qty`, sets `status` to `in_use` and `held_by` to the borrower.",
+        "description": "Needs `write` or `kiosk` scope. Drops the item's `qty`, sets `status` to `in_use` and `held_by` to the borrower. A `kiosk` token must name a `member_id`.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2000,7 +2078,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "Not marked lendable, or not enough units on the shelf.",
+            "description": "Not marked lendable, not enough units on the shelf, or the member's last login is 30 days old (`member_inactive`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2105,6 +2183,44 @@
           },
           "410": {
             "$ref": "#/components/responses/Gone"
+          }
+        }
+      }
+    },
+    "/members": {
+      "get": {
+        "tags": [
+          "members"
+        ],
+        "summary": "List the people who log in",
+        "description": "A `kiosk` or `write` token, or an admin session. A `read` token and a plain member session are refused. Sorted by display name; no `sub`, email or group is ever returned.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/memberQ"
+          },
+          {
+            "$ref": "#/components/parameters/page"
+          },
+          {
+            "$ref": "#/components/parameters/perPage"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of the directory.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }

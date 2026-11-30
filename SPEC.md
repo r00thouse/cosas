@@ -473,6 +473,29 @@ the edit form, `bulkUpdate`'s sibling fields and the API like any other column.
 `008_kiosk_scope.js` rebuilds `api_tokens` only to widen its `scope` CHECK to
 `('read','write','kiosk')`; SQLite cannot alter a constraint in place.
 
+`009_members.js` adds the people who log in (§8.15) and links a loan to them:
+
+```sql
+CREATE TABLE members (
+  id            INTEGER PRIMARY KEY,
+  sub           TEXT NOT NULL UNIQUE,      -- the OIDC subject; never sent over the API
+  username      TEXT NOT NULL DEFAULT '',  -- preferred_username, may be empty
+  display_name  TEXT NOT NULL,             -- what the tablet shows and the loan records
+  last_login_at TEXT NOT NULL,             -- refreshed on every login
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL
+);
+CREATE INDEX idx_members_name ON members(display_name COLLATE NOCASE);
+
+ALTER TABLE leases ADD COLUMN member_id INTEGER REFERENCES members(id);
+CREATE INDEX idx_leases_member ON leases(member_id);
+```
+
+`member_id` is nullable on purpose: a loan typed by hand on the web, an old row, or
+the phone flow has no member, and adding the column must not invalidate them. The
+borrower text stays denormalised on the row, so a renamed member does not rewrite
+history; the id says *who* it was.
+
 `003_photo.js` added a single `items.photo` column (§8.8); `004_item_photos.js`
 replaces it with the `item_photos` table — it creates the table, copies every existing
 file name into it, and drops the column, so an upgraded database keeps its images and
@@ -1207,8 +1230,9 @@ in JSON (the column is `0|1`). Codes are case-insensitive on input.
 `POST /items/:code/{status,qty,rebind,restore,leases}`,
 `GET /items/:code/leases`, `GET|POST /items/:code/photos`,
 `GET|DELETE /items/:code/photos/:id`, `GET /leases`,
-`POST /leases/:id/return`, `POST /bulk`, `GET /codes?n=`, `GET /export.csv`,
-`GET /me`, `GET|POST /tokens`, `DELETE /tokens/:id`, `GET /health`.
+`POST /leases/:id/return`, `GET /members`, `POST /bulk`, `GET /codes?n=`,
+`GET /export.csv`, `GET /me`, `GET|POST /tokens`, `DELETE /tokens/:id`,
+`GET /health`.
 
 - `POST /items` takes the same fields as the register form. `code` is optional: omit
   it and the server mints one with `freshCode`; send one to claim a printed sticker
@@ -1225,7 +1249,20 @@ in JSON (the column is `0|1`). Codes are case-insensitive on input.
 - Loans are the four endpoints of §8.14: `POST /items/:code/leases` (`kiosk`,
   `write` or an admin session), `POST /leases/:id/return` (same three),
   `GET /items/:code/leases` and `GET /leases` (admin session only). The loan JSON
-  carries `overdue`, computed on read — no stored state.
+  carries `overdue`, computed on read — no stored state, and `member_id` when the
+  loan was taken for a member (§8.15).
+- A kiosk token may read `GET /items/:code/leases` — the tablet needs the open
+  loans of the item in front of it — and gets `{open}` only, never the history.
+  It still cannot reach `GET /leases`.
+- `POST /items/:code/leases` takes `member_id` (§8.15): optional for a `write`
+  token or an admin session, **required** for a kiosk token (`422
+  {member_id: "required for kiosk"}`). Sending both `member_id` and `borrower` is
+  `422 {borrower: "xor member_id"}`; an unknown id is `422 {member_id: "unknown"}`;
+  a member whose last login is 30 days old is `409 member_inactive`.
+- `GET /members?q=&page=&per_page=` lists the directory for a kiosk or `write`
+  token (§8.15). `read` tokens and members get `403`.
+- `GET /` carries a `capabilities` array so a client can tell an old server from
+  a new one: `["members","member-leases","kiosk-open-leases","setup-qr"]`.
 - `GET /codes?n=` mints codes with `freshCode` (1..500); it needs `scope=write`
   because it spends the HMAC code space.
 - Photos: `POST` as JSON `{photo: dataURL}` / `{photos: [dataURL]}`, or multipart
@@ -1241,7 +1278,8 @@ operation that accepts a deleted item.
 **Errors.** Always `{"error": {"code", "message", "fields"?}}` with
 `code ∈ {bad_request, unauthorized, forbidden, not_found, method_not_allowed,
 conflict, gone, too_large, validation, rate_limited, internal}`. `422` carries a
-per-field map. `409` covers a taken sticker, a restore collision, a loan on a
+per-field map. A loan refused because the member's login is too old is the one
+extra `409` code, `member_inactive` (§8.15). `409` covers a taken sticker, a restore collision, a loan on a
 non-lendable item, a request for more units than the shelf holds, and a return of a
 loan that is already closed. `413` is a body over 12 MB or a photo over 8 MB.
 
@@ -1280,6 +1318,17 @@ itself only exposes the same three operations to an admin *session* (§8.12).
   token is `401`. Idempotent. Redirects to `/admin/tokens?revoked=<id>`.
 - `last_used_at` is stamped on every successful authentication, so an unused token
   is visible as such.
+- **The tablet setup QR.** When the created token's scope is `kiosk`, the same
+  `201` render also shows a QR of the setup payload and the payload itself as
+  copyable text:
+
+  ```
+  cosas://setup?v=1&url=<percent-encoded PUBLIC_ORIGIN + "/api/v1">&token=<token>&kiosk=1
+  ```
+
+  It is generated on the fly with `qrcode.js` and never stored. The page warns
+  that the code is a credential to scan on the tablet now, not to screenshot or
+  share. Read and write tokens get no QR.
 
 Schema: `api_tokens(id, name, prefix UNIQUE, hash, scope CHECK IN
 ('read','write','kiosk') DEFAULT 'read', created_by, created_at, last_used_at,
@@ -1302,6 +1351,7 @@ row, so the history survives edits, and it is the only thing that may change
 | Start a loan | any signed-in person on their phone, from the item page; a `kiosk` or `write` token over the API; an admin session |
 | Close a loan | a `kiosk` token (the tablet), a `write` token, or an admin in the web app. **Not** a member's phone — the return happens at the space, not remotely |
 | Read the loan book | admin, at `/leases`; over the API only with an admin **session** |
+| Read the open loans of one item | the tablet, over the API with a `kiosk` token (`{open}` only, no history) |
 
 `member` in the route table means "admin only" (§4.1); the one exception is
 `POST /r/:code/lease`, whose route auth is `user`: any signed-in role, nothing
@@ -1346,7 +1396,54 @@ hint. The <details> block lists the last ten closed loans.
 Refusal reasons (web `lease_err`, API `409` unless noted): `not_leaseable`,
 `no_qty` (asked for more than is on the shelf), `already_returned`, plus the
 shared `qty_range`/`hours_range`/`borrower_required` (`422` over the API) and
-`not_found` (`404`), `deleted` (`410`).
+`not_found` (`404`), `deleted` (`410`). `member_inactive` is the kiosk's own
+`409` (§8.15).
+
+### 8.15 Members (the tablet's people)
+
+The kiosk lends to a person, not to a typed string. `members` is the set of
+people who have completed an OIDC login on this server.
+
+**Written on login, read by the tablet.** After `oidc.exchange()` succeeds and
+before the session cookie is issued (§8.7), the callback upserts one row:
+
+- `sub` — the OIDC subject, the key. It is never sent over the API.
+- `username` — `preferred_username`, or `""` when the IdP has none.
+- `display_name` — the first of `name`, `preferred_username`, `email`, `sub`,
+  trimmed and capped at 100 characters. This is what the tablet shows and what
+  the loan's `borrower` records.
+- `last_login_at` — now, on every login; `created_at`/`updated_at` as usual.
+
+If the upsert throws, the error is logged as `member.upsert_failed` and the login
+proceeds: a broken directory must never lock anybody out.
+
+**Can borrow.** A member may borrow while their last login is younger than 30
+days: `Date.parse(last_login_at) > now - 30*24*3600*1000`. Exactly 30 days is
+already stale. The window exists so a tablet cannot lend to somebody who left, and
+it is refreshed by simply signing in again.
+
+**`GET /api/v1/members`** — `q` (optional, case-insensitive substring over
+`display_name` and `username`, ≤100), `page` (1-based, default 1), `per_page`
+(1..200, default 50). Sorted by `display_name COLLATE NOCASE`, then `id`. Answer:
+
+```json
+{"members": [{"id": 7, "display_name": "Ana Pérez", "username": "ana",
+              "can_borrow": true, "last_login_at": "2026-11-30T10:00:00.000Z"}],
+ "page": 1, "per_page": 50, "total": 1, "pages": 1}
+```
+
+No `sub`, no email, no groups: the directory is a picker, not an identity dump.
+`kiosk` and `write` tokens may call it; `read` tokens and plain members get `403`.
+
+**The loan.** `POST /api/v1/items/:code/leases` with `member_id` stores the id on
+the row and the member's `display_name` as `borrower` (still denormalised, so a
+rename does not rewrite history). `member_id` is optional for a `write` token or
+an admin session — the web keeps its typed names — and required for a kiosk token.
+The audit `lease` entry carries `member_id` too.
+
+Out of scope for v1: admin CRUD over members, photos, per-member history,
+reservations and partial returns. The admin token page lists nothing about
+members; the tablet is the only reader.
 
 ---
 
@@ -1415,7 +1512,8 @@ tokens.scope_write, tokens.create_submit, tokens.created, tokens.created_hint,
 tokens.copy, tokens.copied, tokens.list, tokens.empty, tokens.col_name,
 tokens.col_prefix, tokens.col_scope, tokens.col_created, tokens.col_used,
 tokens.never_used, tokens.revoked_at, tokens.revoke, tokens.revoked_flash,
-tokens.readonly, tokens.scope_kiosk, tokens.scope_kiosk_hint
+tokens.readonly, tokens.scope_kiosk, tokens.scope_kiosk_hint,
+tokens.setup_title, tokens.setup_hint, tokens.setup_warning, tokens.setup_text
 leases.title, leases.intro, leases.filter_open, leases.filter_overdue,
 leases.filter_closed, leases.filter_all, leases.search, leases.empty,
 leases.overdue_count, leases.col_item, leases.col_borrower, leases.col_qty,
@@ -1899,13 +1997,33 @@ Environment: `./dev.sh` (starts the app with `node --watch` and the mock IdP on
     `available`. Try a non-lendable item: no panel, and posting the form by hand
     answers `?lease_err=not_leaseable`; ask for more units than exist →
     `?lease_err=no_qty`. Create a **Tablet (loans only)** token at `/admin/tokens`;
-    `curl -s $APP/api/v1/items/<code>/leases -H "Authorization: Bearer <kiosk>"
-    -d '{"borrower":"Sara","hours":2}'` answers `201` with `"channel":"kiosk"`, and
-    the same token gets **403** on `GET /leases`, on `PATCH /items/<code>` and on
-    `/tokens`. Close the loan with `POST /api/v1/leases/<id>/return` → the units are
-    back; repeating it answers **409**. A read token cannot start or close a loan
-    (**403**). The header's **Loans** link shows a count badge when a loan is past its
-    due time.
+    log in once as the member, then `curl -s $APP/api/v1/members -H "Authorization:
+    Bearer <kiosk>"` lists them; `curl -sX POST $APP/api/v1/items/<code>/leases -H
+    "Authorization: Bearer <kiosk>" -d '{"member_id":<id>,"hours":2}'` answers `201`
+    with `"channel":"kiosk"` and the member's name as `borrower`, and the same token
+    gets the open loans of that item from `GET /api/v1/items/<code>/leases` (no
+    `history` key) but **403** on `GET /leases`, on `PATCH /items/<code>` and on
+    `/tokens`. The same POST with a typed `borrower` instead of `member_id` is **422**
+    on the kiosk token. Close the loan with `POST /api/v1/leases/<id>/return` → the
+    units are back; repeating it answers **409**. A read token cannot start or close
+    a loan (**403**). The header's **Loans** link shows a count badge when a loan is
+    past its due time.
+
+35. **Members (§8.15)**: log in once as `member` (mock IdP `/login?as=member`) —
+    no visible change, the login just works. Create a **Tablet (loans only)** token:
+    the one-time panel also shows a QR of `cosas://setup?v=1&url=…&token=…&kiosk=1`
+    and the payload as text, with the credential warning; a `read` or `write` token
+    shows no QR. `curl -s "$APP/api/v1/members?q=mock" -H "Authorization: Bearer
+    <kiosk>"` answers `{members:[{id, display_name, username, can_borrow,
+    last_login_at}], page, per_page, total, pages}` and no `sub` or email;
+    `?per_page=1&page=2` pages. The same call with a `read` token is **403**, and so
+    is a member's web session. Lend by `member_id` with the tablet token (above);
+    sending `member_id` together with a typed `borrower` is **422**, an unknown id is
+    **422**, and `member_id` is optional for a `write` token. Set that member's
+    `last_login_at` back 30 days (any SQL client); `can_borrow` becomes `false` and
+    the POST answers **409** `member_inactive` with nothing taken off the shelf; log
+    in again and it works. `GET /api/v1/items/<code>/leases` with an admin session
+    still answers `{open, history}`.
 
 ---
 
@@ -1948,6 +2066,9 @@ app bootable.
    `leaseable` checkbox, the item-page loan panel, `/leases`, then `008_kiosk_scope.js`
    and the `kiosk` branches in `canLease`/`leaseRoutes`. Do the web flow before the
    tablet one so the tablet has something to call.
+9d. Members (§8.15): `009_members.js`, the upsert in the login callback,
+   `store.upsertMember`/`listMembers`, `GET /members`, `member_id` on the loan POST,
+   the open-only kiosk read, and the setup QR on the kiosk token page.
 10. Walk §12 top to bottom and fix what fails. Do not "improve" anything outside
     the spec; if something is genuinely missing, add it here as a dated v1.1 item
     first.
@@ -1983,4 +2104,7 @@ app bootable.
 | Q42 | A phone may start a loan, but only a `kiosk` token or an admin closes one | the return physically happens at the space with the object in hand; letting a phone close a loan would let anyone credit a return without the thing coming back. The `user` auth level exists only for `POST /r/:code/lease` so a `member` session can lend without gaining any other write |
 | Q43 | Overdue is computed on read (`due_at < now`), with no scheduler | the app has no background process and no cron; a computed flag cannot go stale, needs no migration when the rules change, and a late return is still a normal return |
 | Q44 | The kiosk scope is a third `api_tokens.scope`, not a separate tablet secret | revoking a stolen tablet is the same operation as revoking any integration, and the table's `CHECK` is the single place that defines what a token may be. Widening it needed a table rebuild (`008`), which is cheaper than a parallel credential system |
+| Q45 | A login upserts a `members` row keyed on `sub`, and the kiosk lends by `member_id` while the loan stores the display name | the tablet cannot be trusted to type a person's name, and a directory that is written on login needs no admin CRUD and no import; keeping `borrower` denormalised means a rename does not rewrite the history, and `member_id` says who it was. A failed upsert is logged, never fatal, so a directory bug cannot lock people out |
+| Q46 | A member may borrow for 30 days after the last login, checked on read | the window is the only defence against lending to somebody who left, and it costs no scheduler: `last_login_at` is refreshed by signing in, so the fix is always in the person's hands. A column on `members` ("active") would need an admin to flip it back |
+| Q47 | The kiosk reads `GET /items/:code/leases` as `{open}` only, and gets a setup QR on its one-time token page instead of a config file | the tablet needs the loans on the item in front of it and nothing else, so the history never leaves the server for that token. The QR carries the server address and the token in one scan; it is rendered once and never stored, so the credential lives where the existing rules already put it — in the admin's browser and the tablet |
 | Q35 | A staged photo arms `beforeunload`; the browser's own dialog asks before it is lost | the field only exists in that page, so a link, the back button or a reload deletes the picture with nothing to show for it. Our own confirm markup cannot do this (it needs a server round trip and the photo is already gone), and a custom sentence would be a new §9.2 key the browser then overrides anyway |

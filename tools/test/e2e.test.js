@@ -774,11 +774,20 @@ test("api: the docs and the OpenAPI description are served from the repo", async
   assert.ok(spec.json.paths["/items"], "the item list is described");
   assert.ok(spec.json.paths["/items/{code}/leases"], "loans are described");
   assert.ok(spec.json.paths["/leases/{leaseId}/return"], "returns are described");
+  assert.ok(spec.json.paths["/members"], "the member directory is described");
+  assert.equal(
+    spec.json.components.schemas.LoanInput.properties.member_id.type,
+    "integer",
+    "a loan can name a member",
+  );
+  assert.equal(spec.json.components.schemas.Member.properties.can_borrow.type, "boolean");
   assert.ok(
     spec.json.components.schemas.Token.properties.scope.enum.includes("kiosk"),
     "the token scope enum offers the tablet scope",
   );
   assert.match(docs.text, /Tablet \(loans only\)/, "the guide explains the kiosk scope");
+  assert.match(docs.text, /### Members/, "the guide explains the directory");
+  assert.match(docs.text, /member_inactive/);
 });
 
 test("api: an admin creates tokens in the web app, and a read token cannot write", async () => {
