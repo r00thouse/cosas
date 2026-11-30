@@ -202,6 +202,23 @@ bug report can just say "12.7 fails".
     empty preview row nothing asks — and with JavaScript off nothing asks either,
     because the picked file posts instead of being staged.
 
+22. **The API** (12.33) — log in as admin, open `/admin/tokens`, create a `read`
+    token and copy it from the one-time panel (the value starts with `cosas_`). Then,
+    with `APP=http://localhost:8080` and `TOK=<that token>`:
+
+    ```bash
+    curl -s $APP/api/v1/me -H "Authorization: Bearer $TOK"        # scope "read"
+    curl -s $APP/api/v1/items -H "Authorization: Bearer $TOK"     # the inventory
+    curl -si $APP/api/v1/items -H "Authorization: Bearer $TOK" \
+      -H 'content-type: application/json' -d '{"name":"x","category":"y"}' | head -1
+    ```
+    The last one is **403** (read-only). Create a `write` token and repeat: it is
+    **201**. `curl -s $APP/api/v1/docs` prints the Markdown guide,
+    `curl -s $APP/api/v1/openapi.json | head -c 40` starts with `{"openapi"`. Open the
+    token page again, press Revoke on the read token, and re-run the first `curl`:
+    **401** immediately. A member account opening `/admin/tokens` gets **403**.
+    Unknown paths answer JSON: `curl -s $APP/api/v1/nope` → `{"error":…`.
+
 ### 4.3 Layer 3 — the production shape
 
 Only worth doing before putting the app on the real server:

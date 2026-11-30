@@ -29,7 +29,7 @@ function cropTemplate(c) {
 </template>`;
 }
 
-const NAV_SECTION = { list: "home", item: "home", gone: "home", taken: "home", add: "add", register: "add", codes: "codes" };
+const NAV_SECTION = { list: "home", item: "home", gone: "home", taken: "home", add: "add", register: "add", codes: "codes", tokens: "tokens" };
 
 export function pageCtx(t, lang, session) {
   return { t, lang, session, member: Boolean(session) };
@@ -63,7 +63,7 @@ ${cropper ? raw(`<link rel="stylesheet" href="${asset("/vendor/cropper.css")}">`
   <nav class="nav-main">
     ${admin ? html`<a class="nav-add" href="/add"${current("add")}>${t("nav.add")}</a>` : raw("")}
     <a href="/"${current("home")}>${t("nav.home")}</a>
-    ${admin ? html`<a href="/codes"${current("codes")}>${t("nav.print")}</a><a href="/export.csv">${t("nav.export")}</a>` : raw("")}
+    ${admin ? html`<a href="/codes"${current("codes")}>${t("nav.print")}</a><a href="/export.csv">${t("nav.export")}</a><a href="/admin/tokens"${current("tokens")}>${t("nav.tokens")}</a>` : raw("")}
   </nav>
   <nav class="nav-account">
     ${member
@@ -603,6 +603,75 @@ ${stickerLines(s.code)[1]}</div>
 </div>`,
 )}
 </div>`,
+  });
+}
+
+/** API token management (§8.13): create, see the list, revoke. Admins only. */
+export function tokensPage(c) {
+  const { t, admin, tokenList = [], createdToken, createdRow, tokenError, revokedId } = c;
+  const api = "/api/v1";
+  const created = createdToken
+    ? html`<section class="panel token-created">
+<h2>${t("tokens.created")}</h2>
+<p class="hint">${t("tokens.created_hint")}</p>
+<div class="code-panel">
+  <code class="code" data-token>${createdToken}</code>
+  <button type="button" class="primary" data-copy="${createdToken}" data-copied-label="${t("tokens.copied")}">${t("tokens.copy")}</button>
+</div>
+<p class="hint">${t("tokens.auth_hint")}</p>
+<div class="code-panel"><code class="code readonly">curl -H "Authorization: Bearer ${createdToken}" /api/v1/me</code></div>
+</section>`
+    : raw("");
+
+  const rows = tokenList.map((row) => {
+    const dead = Boolean(row.revoked_at);
+    return html`<tr>
+  <td data-label="${t("tokens.col_name")}">${row.name}${dead ? html`<div class="hint">${t("tokens.revoked_at", { when: fmtDate(c.lang, row.revoked_at) })}</div>` : raw("")}</td>
+  <td data-label="${t("tokens.col_prefix")}"><code>${row.prefix}…</code></td>
+  <td data-label="${t("tokens.col_scope")}"><span class="badge">${t(row.scope === "write" ? "tokens.scope_write" : "tokens.scope_read")}</span></td>
+  <td data-label="${t("tokens.col_created")}">${fmtDate(c.lang, row.created_at)}</td>
+  <td data-label="${t("tokens.col_used")}">${row.last_used_at ? fmtDate(c.lang, row.last_used_at) : t("tokens.never_used")}</td>
+  <td>${dead
+    ? raw("")
+    : html`<form method="post" action="/admin/tokens/${row.id}/revoke">${csrfField(c)}<button class="danger" type="submit">${t("tokens.revoke")}</button></form>`}</td>
+</tr>`;
+  });
+
+  const form = admin
+    ? html`<form class="panel token-form" method="post" action="/admin/tokens">
+${csrfField(c)}
+<h2>${t("tokens.create")}</h2>
+${tokenError ? html`<p class="error">${t(tokenError)}</p>` : raw("")}
+<div><label for="token-name">${t("tokens.name")}</label><input id="token-name" name="name" maxlength="100" value="${c.name || ""}" required></div>
+<p class="hint">${t("tokens.name_hint")}</p>
+<fieldset><legend>${t("tokens.scope")}</legend>
+  <label class="radio"><input type="radio" name="scope" value="read"${(c.scope || "read") === "read" ? raw(" checked") : raw("")}> ${t("tokens.scope_read")}</label>
+  <label class="radio"><input type="radio" name="scope" value="write"${c.scope === "write" ? raw(" checked") : raw("")}> ${t("tokens.scope_write")}</label>
+</fieldset>
+<div class="form-submit"><button class="primary" type="submit">${t("tokens.create_submit")}</button></div>
+</form>`
+    : html`<p class="readonly">${t("tokens.readonly")}</p>`;
+
+  const list = tokenList.length
+    ? html`<table class="list tokens">
+<thead><tr>
+  <th>${t("tokens.col_name")}</th><th>${t("tokens.col_prefix")}</th><th>${t("tokens.col_scope")}</th>
+  <th>${t("tokens.col_created")}</th><th>${t("tokens.col_used")}</th><th></th>
+</tr></thead>
+<tbody>${rows}</tbody>
+</table>`
+    : html`<p class="hint">${t("tokens.empty")}</p>`;
+
+  return layout(c, {
+    title: t("tokens.title"),
+    page: "tokens",
+    body: html`<h1>${t("tokens.title")}</h1>
+<p class="hint">${t("tokens.intro")} <a href="${api}/docs">${t("tokens.docs")}</a></p>
+${revokedId ? html`<p class="notice">${t("tokens.revoked_flash")}</p>` : raw("")}
+${created}
+${form}
+<h2>${t("tokens.list")}</h2>
+${list}`,
   });
 }
 

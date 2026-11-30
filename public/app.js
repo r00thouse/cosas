@@ -51,6 +51,9 @@
         ev.preventDefault();
         navigator.clipboard.writeText(btn.getAttribute("data-copy")).then(function () {
           btn.dataset.copied = "1";
+          // An optional `data-copied-label` confirms in the operator's language (§8.13).
+          var label = btn.getAttribute("data-copied-label");
+          if (label) btn.textContent = label;
         });
       });
     }

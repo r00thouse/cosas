@@ -6,6 +6,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 # Every module, by glob: an explicit list silently drops the next new file.
 COPY *.js ./
+# Served by the API itself at /api/v1/docs and /api/v1/openapi.json (SPEC.md §8.12).
+COPY API.md openapi.json ./
 COPY db ./db
 COPY public ./public
 COPY tools/gen-codes.js ./tools/

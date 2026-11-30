@@ -31,7 +31,8 @@ so that an implementer can build it without making design decisions of their own
   item *are* in scope, §8.8, up to 8; no other file uploads).
 - Email notifications.
 - CSV/JSON *import* (export is in, see §8 route 17).
-- API tokens, public REST API, webhooks.
+- Webhooks and push notifications. (A read/write JSON API with tokens is *in*
+  scope as of v1.1, §8.12; the tokens are created by an admin in the web app.)
 - Label-sheet PDF generation, printer-specific templates. (The print page is
   generic: one QR per code, HTML + `@media print`.)
 - Small parts (capacitors, resistors, screws), hand electrical tools, furniture.
@@ -420,6 +421,25 @@ the code at the time of a rebind and the item it came from. It exists because
 owner's row may keep a retired code string, so "which item did this sticker once belong to" is
 history, not a column on `items`.
 
+`006_api_tokens.js` adds the token table of §8.13, nothing else:
+
+```sql
+CREATE TABLE api_tokens (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT    NOT NULL,
+  prefix     TEXT    NOT NULL UNIQUE,   -- first 13 chars of the token: the lookup key
+  hash       TEXT    NOT NULL,          -- sha256 hex of the whole token
+  scope      TEXT    NOT NULL DEFAULT 'read' CHECK (scope IN ('read','write')),
+  created_by TEXT    NOT NULL,          -- session.sub of the admin who made it
+  created_at TEXT    NOT NULL,
+  last_used_at TEXT,
+  revoked_at TEXT
+);
+```
+
+The plaintext is never stored, so there is nothing to decrypt and a stolen database
+yields no working credential (§8.13).
+
 `003_photo.js` added a single `items.photo` column (§8.8); `004_item_photos.js`
 replaces it with the `item_photos` table — it creates the table, copies every existing
 file name into it, and drops the column, so an upgraded database keeps its images and
@@ -684,8 +704,10 @@ a redirect. All HTML responses are `text/html; charset=utf-8`.
 | 23 | `GET /manifest.webmanifest` | anon | The PWA manifest (§8.10), `application/manifest+json`, `cache-control: no-cache`. |
 | 24 | `GET /sw.js` | anon | The service worker (§8.10) at the origin root so its scope is `/`, `text/javascript; charset=utf-8`, `cache-control: no-cache`. |
 
-There is **no** `/i/<code>` (decision Q30: one path). `/admin`, `/api`, and `/i`
-are reserved path prefixes: they 404.
+There is **no** `/i/<code>` (decision Q30: one path). `/api` is the JSON API
+(§8.12) and its own tree below `/api/v1`; `/admin` holds the admin-only pages
+(`/admin/tokens`, §8.13); `/i` is reserved and 404s. Unknown paths below
+`/api/v1` answer a JSON 404, never HTML.
 
 ### 8.1 `/r/:code` — scan landing
 
@@ -1111,6 +1133,114 @@ of every asset and the bytes of `/sw.js`.
   the files on disk are the source of truth. A deploy that changes nothing changes
   no URL, which is correct.
 
+
+### 8.12 JSON API (`/api/v1`)
+
+The same inventory, for other programs: a label printer, a shelf dashboard, a
+home-automation flow, an agent. It is a thin JSON skin over `store.js` — no new
+tables and no new business rules, so the web app and the API cannot disagree.
+
+**Placement.** `createApi(cfg, {db, store, tokens, log, sessionOf, readForm, now})`
+in `api.js` owns the whole `/api/v1` subtree. `createApp` (`server.js`) calls
+`api.serve(req, res)` for any path that is `/api` or below **before** the page
+pipeline runs: no cookie/CSRF steps, no HTML errors, no `SECURITY_HEADERS` (the API
+sends its own; JSON needs no CSP). `matchRoute` is untouched.
+
+**Authentication.** One header: `Authorization: Bearer cosas_<43 base64url chars>`.
+- A token is looked up by its 8-char prefix, then its sha256 is compared with
+  `timingSafeEqual`; a revoked row is a `401` immediately.
+- `scope=read` → `GET` only. `scope=write` → everything an admin can do.
+- An admin **browser session** also works on the API (same cookie, `scope=write`),
+  which is how `/api/v1/tokens` is reachable: token management needs
+  `kind === "session" && role === "admin"`. A bearer token is always `403` there,
+  even `scope=write` — a leaked integration cannot mint more of itself.
+- No bearer and no session → `401` with `WWW-Authenticate: Bearer realm="cosas"`.
+
+**Public reads.** `GET /api/v1` (index), `/docs`, `/openapi.json` and `/health`
+answer without a credential; a *bad* credential on them is still `401`, never
+silently anonymous. Everything else needs one.
+
+**Shape.** snake_case throughout, timestamps ISO 8601 UTC. An item carries both
+`code` (canonical, lowercase) and `code_pretty` (`XXXX-XXXX-XXXX-XXXX`), plus
+`sticker_url`, `photo_count`, `deleted` and `deleted_at`. `for_sale` is a boolean
+in JSON (the column is `0|1`). Codes are case-insensitive on input.
+
+**Endpoints.** `GET|POST /items`, `GET|PATCH|PUT|DELETE /items/:code`,
+`POST /items/:code/{status,qty,rebind,restore}`,
+`GET|POST /items/:code/photos`, `GET|DELETE /items/:code/photos/:id`,
+`POST /bulk`, `GET /codes?n=`, `GET /export.csv`, `GET /me`,
+`GET|POST /tokens`, `DELETE /tokens/:id`, `GET /health`.
+
+- `POST /items` takes the same fields as the register form. `code` is optional: omit
+  it and the server mints one with `freshCode`; send one to claim a printed sticker
+  (`409` when taken). `201` + `Location: /api/v1/items/<code>`.
+- `PATCH` is a partial merge: absent keys keep their value, an explicit `""` clears
+  a text field, `name` and `category` may not become empty. `PUT` is an alias so
+  generated clients that only know `PUT` still work.
+- `POST /items/:code/qty` takes exactly one of `qty` (absolute) or `delta`
+  (relative), same clamp `0..100000` as §8.3; both or neither is `422`.
+- `POST /items/:code/rebind` retires the old sticker exactly like §8.2/route 11 and
+  answers `{item, old_code}`; the old code then answers `410`.
+- `POST /bulk` mirrors §8.4a: `{ids, fields}` with `status, category, location,
+  held_by, thanks_to, for_sale`, at most 500 ids.
+- `GET /codes?n=` mints codes with `freshCode` (1..500); it needs `scope=write`
+  because it spends the HMAC code space.
+- Photos: `POST` as JSON `{photo: dataURL}` / `{photos: [dataURL]}`, or multipart
+  with the field `photo` repeated. Same `sniff`, `MAX_PHOTO` (8 MB) and
+  `MAX_PHOTOS` (8) as §8.8; `201 {photos, item}`.
+- `GET /export.csv` is the §8 route 17 export: the same 15 columns in the same
+  order, the bare header row, CRLF, every value quoted. One export, two doors.
+
+**States.** The 404/410 split of §8.6 is preserved: unknown or forged code → `404`;
+deleted item or retired sticker → `410`; live → `200`. `restore` is the one
+operation that accepts a deleted item.
+
+**Errors.** Always `{"error": {"code", "message", "fields"?}}` with
+`code ∈ {bad_request, unauthorized, forbidden, not_found, method_not_allowed,
+conflict, gone, too_large, validation, rate_limited, internal}`. `422` carries a
+per-field map. `409` covers a taken sticker and a restore collision. `413` is a body
+over 12 MB or a photo over 8 MB.
+
+**Rate limit.** 240 requests per minute per token (per IP when no/invalid token),
+`429` + `Retry-After`. Separate from the page limiters of §5.4.
+
+**CORS.** Off by default. `API_CORS_ORIGINS` (comma-separated origins, or `*`) turns
+it on for browser clients; `OPTIONS` preflight is answered `204` without a token.
+Same-origin integrations need no setting.
+
+**One shape, three consumers.** The item JSON is produced by `itemJson(row)`, the
+same object the seed of the two docs below: `API.md` is served at
+`GET /api/v1/docs` (`text/markdown`) and `openapi.json` at
+`GET /api/v1/openapi.json`, both read from the repo root at request time, so editing
+the docs needs no restart. Neither file may be excluded from the image (see the
+Dockerfile: `.dockerignore` drops `*.md` — the two files are copied explicitly).
+
+**Logging.** Every write logs the usual `item.*` line with `via: "api"`, plus
+`api_token.create`/`api_token.revoke`, `api.codes`, `api.unhandled`. The HTTP line
+carries `api: true` and the same `rid`.
+
+### 8.13 API tokens (admin page, `/admin/tokens`)
+
+Tokens are created, listed and revoked **in the web app**, by an admin; the API
+itself only exposes the same three operations to an admin *session* (§8.12).
+
+- `GET /admin/tokens` — the page: a create form (name, scope radios) and a table
+  (name, prefix, scope, created, last used, revoke). Members get `403`.
+- `POST /admin/tokens` — `name` (≤100, required) and `scope` (`read` default or
+  `write`). The plaintext is shown **once**, on the `201` render itself, with a copy
+  button and a ready-to-paste `curl` line; there is no redirect, so the secret never
+  lands in a URL, a `Referer` or the browser history. Only `prefix` (13 chars),
+  `hash` (sha256 hex) and metadata are stored: a database copy leaks nothing usable.
+- `POST /admin/tokens/:id/revoke` — sets `revoked_at`; the next request with that
+  token is `401`. Idempotent. Redirects to `/admin/tokens?revoked=<id>`.
+- `last_used_at` is stamped on every successful authentication, so an unused token
+  is visible as such.
+
+Schema: `api_tokens(id, name, prefix UNIQUE, hash, scope CHECK IN
+('read','write') DEFAULT 'read', created_by, created_at, last_used_at, revoked_at)`
+(migration `006_api_tokens.js`). No plaintext, no token→item relation: a token acts
+as the admin who created it (`created_by`).
+
 ---
 
 ## 9. i18n
@@ -1136,7 +1266,8 @@ this list — extend the list first, in the spec, if a page needs a new string):
 
 ```
 app.title, app.subtitle
-nav.home, nav.print, nav.login, nav.logout, nav.ui_lang, nav.export, nav.add
+nav.home, nav.print, nav.login, nav.logout, nav.ui_lang, nav.export, nav.add,
+nav.tokens
 auth.login_cta, auth.must_login, auth.must_login_detail, auth.denied,
 auth.callback_error
 scan.public_title, scan.not_found, scan.not_found_detail, scan.revoked,
@@ -1171,6 +1302,13 @@ codes.download_svg, codes.download_sticker, codes.sticker_text
 err.csrf, err.rate_limited, err.code_taken, err.code_invalid, err.field_required,
 err.qty_range, err.not_found, err.range, err.forbidden, err.internal,
 err.bad_photo, err.photo_replace_one, err.photo_too_big, err.photo_limit
+tokens.title, tokens.intro, tokens.auth_hint, tokens.docs, tokens.create,
+tokens.name, tokens.name_hint, tokens.scope, tokens.scope_read,
+tokens.scope_write, tokens.create_submit, tokens.created, tokens.created_hint,
+tokens.copy, tokens.copied, tokens.list, tokens.empty, tokens.col_name,
+tokens.col_prefix, tokens.col_scope, tokens.col_created, tokens.col_used,
+tokens.never_used, tokens.revoked_at, tokens.revoke, tokens.revoked_flash,
+tokens.readonly
 
 footer.made_by
 ```
@@ -1263,9 +1401,13 @@ and the request id.
 /vendor/jsQR.js           browser build of the jsqr dependency
 /vendor/cropper.js        browser build of the cropperjs dependency
 /vendor/cropper.css       cropperjs stylesheet
+/admin/tokens             admin-only API token page (§8.13)
+/api/v1/*                 JSON API (§8.12): a tree of its own, never HTML
 ```
 
-Reserved (404): `/i`, `/api`, `/admin`, anything else not listed.
+Reserved (404): `/i`, `/admin` below the pages above, anything else not listed.
+An unknown path under `/api/v1` is a JSON `404` with the error envelope of
+§8.12, not the HTML page.
 
 ## 10. Configuration, deployment, operations
 
@@ -1285,6 +1427,7 @@ Reserved (404): `/i`, `/api`, `/admin`, anything else not listed.
 | `OIDC_SCOPES` | `openid profile groups_name` (default) | space-separated; must include a groups scope (`groups_name`, `groups` or `groups_spn`) or the token carries no group list |
 | `OIDC_ADMIN_GROUP` | *(unset)* | optional Kanidm group whose members may write (§4.1/§5.3), bare name like `cosas_admin`; works with the `groups`, `groups_name` and `groups_spn` scopes. Unset = anyone the IdP lets in is an admin |
 | `TRUST_PROXY` | `0` / `1` | `1` → trust `X-Forwarded-For` and `X-Forwarded-Proto` |
+| `API_CORS_ORIGINS` | *(optional)* | comma-separated origins (or `*`) allowed to call `/api/v1` from a browser. Unset = no CORS headers, same-origin only (§8.12). |
 | `LOG_LEVEL` | `info` | `debug` in dev |
 | `SKIP_DISCOVERY_CHECK` | *(unset)* | optional. `1` skips the boot-time discovery fetch (tests only) |
 
@@ -1613,6 +1756,17 @@ Environment: `./dev.sh` (starts the app with `node --watch` and the mock IdP on
     the page with the tile still there and its `photo_data` field intact. Now press
     `[Register]`: the form submits with no question asked. Same on the item page's
     upload panel. With a preview row empty (no tile) no page asks anything.
+33. **API (§8.12)**: as an admin open `/admin/tokens`, create a `read` token, and
+    copy it from the one-time panel. `curl -s $APP/api/v1/me -H "Authorization:
+    Bearer <token>"` names it and says `"scope":"read"`; `curl -s $APP/api/v1/items`
+    lists the inventory; `curl -sX POST $APP/api/v1/items/2h000000nf6h9ssf/status
+    -H "Authorization: Bearer <token>" -d '{"status":"in_use"}'` is **403**. Create a
+    `write` token and repeat: the same write succeeds and the item page shows the new
+    status. `curl -s $APP/api/v1/items/ffffffffffffffff` answers JSON `404`, not HTML.
+    `curl -s $APP/api/v1/docs` is the Markdown guide and `$APP/api/v1/openapi.json`
+    parses as JSON (both also work in the container image). No token → `401` with
+    `WWW-Authenticate`. Revoke the token in the page → the same `curl` is **401** at
+    once. A member's session on `/admin/tokens` is **403**.
 
 ---
 
@@ -1647,6 +1801,9 @@ app bootable.
    register form must work without it.
 9. `tools/mock-idp/` (§11), `Dockerfile`, `.dockerignore`, `compose.yaml`,
    `.env.example`, `dev.sh` (generates `.dev/env`).
+9b. The API (§8.12/§8.13): `db/migrations/006_api_tokens.js`, `tokens.js`,
+   `api.js`, the `/api/v1` interception in `createApp`, the admin token page, then
+   `API.md` + `openapi.json` (which the API serves, so they ship in the image).
 10. Walk §12 top to bottom and fix what fails. Do not "improve" anything outside
     the spec; if something is genuinely missing, add it here as a dated v1.1 item
     first.
@@ -1673,4 +1830,7 @@ app bootable.
 | Q25 | Friendly domain only; text fallback under QR | no second vhost |
 | Q31 | Codes carry 50 random bits; no sequence, no counter, sheets are not reproducible | a printed `2J00-0002` told the world the sheet size and the order; randomness costs nothing and removes the counter to keep in sync |
 | Q32 | 50 × 25 mm stickers, 4 × 11 = 44 per A4; print CSS shows nothing but stickers | 21-up wasted half a page per hundred; Ctrl+P is the only print path the operator wants |
+| Q36 | The API is a separate module, mounted at `/api/v1` before the page pipeline; tokens are `cosas_` + 32 random bytes, stored as prefix + sha256, scoped `read`/`write`, created only by an admin session | the web app's CSRF/session/cookie rules make no sense for a program calling with `curl`, so the API gets its own auth and its own JSON errors instead of bending the page pipeline. Hashing with a prefix keeps lookup O(1) without a secret-key dependency, and refusing token-of-token creation means a leaked integration cannot escalate |
+| Q37 | Token management is a page (`/admin/tokens`) and, for the same admin session, part of the API | the page is where a human copies the secret safely (shown once, no redirect); exposing the three calls to a session lets an agent set up integrations without a browser |
+| Q38 | `API.md` and `openapi.json` live at the repo root and are served by reading them at request time | docs cannot drift from a stale build, and an agent can fetch the contract from the running instance; the Dockerfile copies both explicitly because `.dockerignore` drops `*.md` |
 | Q35 | A staged photo arms `beforeunload`; the browser's own dialog asks before it is lost | the field only exists in that page, so a link, the back button or a reload deletes the picture with nothing to show for it. Our own confirm markup cannot do this (it needs a server round trip and the photo is already gone), and a custom sentence would be a new §9.2 key the browser then overrides anyway |

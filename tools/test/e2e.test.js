@@ -696,3 +696,316 @@ test("rate limit: GET /r/* answers 429 with retry-after once the window is full"
   assert.ok(res, "a 429 arrives within 40 GETs");
   assert.match(res.headers.get("retry-after") || "", /^\d+$/);
 });
+
+// --------------------------------------------------------------------- API (§8.12)
+
+/** An API client: no cookie jar, one header. */
+const api = (token) =>
+  async function call(path, init = {}) {
+    const headers = { "x-forwarded-for": "203.0.113.200", ...(init.headers || {}) };
+    if (token) headers.authorization = `Bearer ${token}`;
+    const res = await fetch(`${ORIGIN}/api/v1${path}`, { ...init, headers, redirect: "manual" });
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      /* CSV, Markdown and photo bytes are not JSON */
+    }
+    return { status: res.status, headers: res.headers, text, json };
+  };
+
+const jsonBody = (value) => ({
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(value),
+});
+
+/** Create a token through the admin page and read the plaintext back out of it. */
+async function makeToken(c, name = "e2e", scope = "read") {
+  const token = csrfOf(await c("/admin/tokens"));
+  assert.ok(token, "the admin page carries a CSRF token");
+  const res = await c("/admin/tokens", form({ _csrf: token, name, scope }));
+  assert.equal(res.status, 201, `token creation should render, got ${res.status}`);
+  const made = (res.text.match(/<code class="code" data-token>([^<]+)<\/code>/) || [])[1];
+  assert.ok(made && made.startsWith("cosas_"), "the new token is shown once");
+  return { token: made, csrf: token };
+}
+
+test("api: anonymous callers get JSON 401, and the index needs no token", async () => {
+  const anon = api(null);
+  const index = await anon("");
+  assert.equal(index.status, 200);
+  assert.equal(index.json.name, "hacklab-cosas");
+  assert.equal(index.json.version, "v1");
+  assert.equal(index.json.scope, null, "anonymous index says so");
+  assert.match(index.json.docs, /\/api\/v1\/docs$/);
+
+  const health = await anon("/health");
+  assert.equal(health.status, 200);
+  assert.equal(health.json.ok, true);
+
+  const items = await anon("/items");
+  assert.equal(items.status, 401);
+  assert.match(items.headers.get("content-type"), /application\/json/);
+  assert.equal(items.json.error.code, "unauthorized");
+  assert.match(items.headers.get("www-authenticate") || "", /Bearer/);
+  assert.equal((await api("cosas_nonsense")("/items")).status, 401, "a wrong token is 401, not anonymous");
+
+  // CORS is opt-in (`API_CORS_ORIGINS`, §10.1): without it a browser gets no
+  // permission header, but the preflight itself still answers 204 and empty.
+  const preflight = await anon("/items", { method: "OPTIONS", headers: { origin: "http://elsewhere.example" } });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.text, "");
+  assert.equal(preflight.headers.get("access-control-allow-origin"), null);
+});
+
+test("api: the docs and the OpenAPI description are served from the repo", async () => {
+  const anon = api(null);
+  const docs = await anon("/docs");
+  assert.equal(docs.status, 200);
+  assert.match(docs.headers.get("content-type"), /text\/markdown/);
+  assert.match(docs.text, /\/api\/v1/);
+  assert.match(docs.text, /Authorization: Bearer cosas_/);
+  const spec = await anon("/openapi.json");
+  assert.equal(spec.status, 200);
+  assert.equal(spec.json.openapi.startsWith("3."), true);
+  assert.ok(spec.json.paths["/items"], "the item list is described");
+});
+
+test("api: an admin creates tokens in the web app, and a read token cannot write", async () => {
+  const c = await login("admin");
+  const page = await c("/admin/tokens");
+  assert.equal(page.status, 200);
+  assert.match(page.text, /API tokens/);
+  assert.match(page.text, /name="scope" value="read"/);
+
+  const { token } = await makeToken(c, "read only", "read");
+  const call = api(token);
+
+  const me = await call("/me");
+  assert.equal(me.status, 200);
+  assert.deepEqual(me.json, { kind: "token", id: me.json.id, name: "read only", scope: "read", role: "member" });
+
+  const list = await call("/items");
+  assert.equal(list.status, 200);
+  assert.ok(Array.isArray(list.json.items));
+  assert.ok(list.json.items.length > 0, "the inventory the page tests filled is visible");
+
+  const first = list.json.items[0];
+  assert.equal(typeof first.code_pretty, "string");
+  assert.match(first.sticker_url, /\/r\/[0-9a-z]{16}$/);
+  assert.equal(typeof first.for_sale, "boolean");
+
+  const write = await call("/items/2h000000nf6h9ssf/status", jsonBody({ status: "in_use" }));
+  assert.equal(write.status, 403);
+  assert.match(write.json.error.message, /read-only/);
+  assert.equal((await call("/items", jsonBody({ name: "x", category: "y" }))).status, 403);
+
+  // Tokens are admin-only: a member's session and any token are refused.
+  const member = await login("member");
+  assert.equal((await member("/admin/tokens")).status, 403);
+  assert.equal((await call("/tokens")).status, 403);
+});
+
+test("api: a write token registers, edits, counts, rebinds and deletes an item", async () => {
+  const c = await login("admin");
+  const { token } = await makeToken(c, "writer", "write");
+  const call = api(token);
+
+  const created = await call("/items", jsonBody({ name: "Taladro", category: "tool", location: "shelf b", qty: 2 }));
+  assert.equal(created.status, 201);
+  const item = created.json.item;
+  assert.equal(item.name, "Taladro");
+  assert.equal(item.qty, 2);
+  assert.equal(item.for_sale, false);
+  assert.equal(item.deleted, false);
+  assert.equal(created.headers.get("location"), `/api/v1/items/${item.code.toLowerCase()}`);
+
+  const read = await call(`/items/${item.code}`);
+  assert.equal(read.status, 200);
+  assert.equal(read.json.item.id, item.id);
+
+  const patched = await call(`/items/${item.code}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ location: "shelf c", for_sale: true }),
+  });
+  assert.equal(patched.status, 200);
+  assert.equal(patched.json.item.location, "shelf c");
+  assert.equal(patched.json.item.for_sale, true);
+  assert.equal(patched.json.item.name, "Taladro", "PATCH keeps the fields it does not mention");
+
+  const bad = await call(`/items/${item.code}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ status: "sold" }),
+  });
+  assert.equal(bad.status, 422);
+  assert.equal(bad.json.error.code, "validation");
+  assert.ok(bad.json.error.fields.status, "the offending field is named");
+
+  const qty = await call(`/items/${item.code}/qty`, jsonBody({ delta: -1 }));
+  assert.equal(qty.status, 200);
+  assert.equal(qty.json.item.qty, 1);
+  assert.equal((await call(`/items/${item.code}/qty`, jsonBody({ qty: 5, delta: 1 }))).status, 422);
+
+  const status = await call(`/items/${item.code}/status`, jsonBody({ status: "broken" }));
+  assert.equal(status.status, 200);
+  assert.equal(status.json.item.status, "broken");
+
+  const codes = await call("/codes?n=3");
+  assert.equal(codes.status, 200);
+  assert.equal(codes.json.codes.length, 3);
+  assert.equal(new Set(codes.json.codes.map((x) => x.code)).size, 3, "fresh codes are distinct");
+  assert.equal((await call("/codes?n=0")).status, 422);
+
+  const rebind = await call(`/items/${item.code}/rebind`, jsonBody({}));
+  assert.equal(rebind.status, 200);
+  assert.equal(rebind.json.old_code, item.code);
+  assert.notEqual(rebind.json.item.code, item.code);
+  assert.equal((await call(`/items/${item.code}`)).status, 410, "the old sticker is retired");
+
+  const live = rebind.json.item.code;
+  assert.equal((await call(`/items/${live}`, { method: "DELETE" })).status, 200);
+  assert.equal((await call(`/items/${live}`)).status, 410, "deleted items are 410, not 404");
+  const restored = await call(`/items/${live}/restore`, jsonBody({}));
+  assert.equal(restored.status, 200);
+  assert.equal(restored.json.item.deleted, false);
+
+  // Rebinding again to a code that is already live is a conflict, not a crash.
+  const taken = await call("/items", jsonBody({ name: "Ocupado", category: "tool" }));
+  assert.equal(taken.status, 201);
+  const clash = await call("/items", jsonBody({ name: "Choque", category: "tool", code: taken.json.item.code }));
+  assert.equal(clash.status, 409);
+  assert.equal(clash.json.error.code, "conflict");
+  assert.equal((await call("/items", jsonBody({ name: "" }))).status, 422);
+});
+
+test("api: photos upload as multipart or as a data URL, and download as bytes", async () => {
+  const c = await login("admin");
+  const { token } = await makeToken(c, "photos", "write");
+  const call = api(token);
+
+  const made = await call("/items", jsonBody({ name: "Con foto", category: "sbc" }));
+  const code = made.json.item.code;
+
+  const dataUrl = await call(`/items/${code}/photos`, jsonBody({ photo: `data:image/png;base64,${PNG.toString("base64")}` }));
+  assert.equal(dataUrl.status, 201);
+  assert.equal(dataUrl.json.photos.length, 1);
+  const photoId = dataUrl.json.photos[0].id;
+  assert.match(dataUrl.json.photos[0].url, new RegExp(`/api/v1/items/${code.toLowerCase()}/photos/${photoId}$`));
+
+  const list = await call(`/items/${code}/photos`);
+  assert.equal(list.json.photos.length, 1);
+
+  const bytes = await call(`/items/${code}/photos/${photoId}`);
+  assert.equal(bytes.status, 200);
+  assert.match(bytes.headers.get("content-type"), /image\/png/);
+  assert.equal(Buffer.from(bytes.text, "binary").length > 0, true);
+
+  const multi = new FormData();
+  multi.append("photo", new Blob([JPEG], { type: "image/jpeg" }), "a.jpg");
+  multi.append("photo", new Blob([JPEG], { type: "image/jpeg" }), "b.jpg");
+  const uploaded = await call(`/items/${code}/photos`, { method: "POST", body: multi });
+  assert.equal(uploaded.status, 201);
+  assert.equal(uploaded.json.photos.length, 2, "one request can carry several photos");
+
+  assert.equal((await call(`/items/${code}/photos`, jsonBody({ photo: "not-a-data-url" }))).status, 422);
+  assert.equal((await call(`/items/${code}/photos/999999`, { method: "DELETE" })).status, 404);
+  assert.equal((await call(`/items/${code}/photos/${photoId}`, { method: "DELETE" })).status, 200);
+  assert.equal((await call(`/items/${code}/photos/${photoId}`)).status, 404);
+});
+
+test("api: bulk updates, filters, pagination and CSV match the web app", async () => {
+  const c = await login("admin");
+  const { token } = await makeToken(c, "bulk", "write");
+  const call = api(token);
+
+  const made = [];
+  for (const name of ["Bulk uno", "Bulk dos"]) {
+    const r = await call("/items", jsonBody({ name, category: "bulkcat", location: "piso 1" }));
+    assert.equal(r.status, 201);
+    made.push(r.json.item);
+  }
+
+  const bulk = await call("/bulk", jsonBody({ ids: made.map((i) => i.id), fields: { location: "piso 2", for_sale: true } }));
+  assert.equal(bulk.status, 200);
+  assert.equal(bulk.json.updated, 2);
+
+  const filtered = await call("/items?category=bulkcat&for_sale=1");
+  assert.equal(filtered.json.total, 2);
+  assert.ok(filtered.json.items.every((i) => i.location === "piso 2" && i.for_sale === true));
+
+  const paged = await call("/items?per_page=1&page=2");
+  assert.equal(paged.json.per_page, 1);
+  assert.equal(paged.json.items.length, 1);
+  assert.ok(paged.json.pages >= 2);
+
+  assert.equal((await call("/items?per_page=100000")).json.per_page, 200, "per_page is capped");
+  assert.equal((await call("/bulk", jsonBody({ ids: [], fields: {} }))).status, 422);
+
+  const csv = await call("/export.csv");
+  assert.equal(csv.status, 200);
+  assert.match(csv.headers.get("content-type"), /text\/csv/);
+  assert.match(csv.headers.get("content-disposition"), /attachment; filename="cosas-\d{4}-\d\d-\d\d\.csv"/);
+  const header = csv.text.split("\r\n")[0];
+  assert.equal(
+    header,
+    "code,name,category,model,serial,location,status,held_by,thanks_to,for_sale,qty,notes,photos,created_at,updated_at",
+  );
+  assert.match(csv.text, /"Bulk uno"/);
+});
+
+test("api: revoking a token stops it at once, and unknown routes stay JSON", async () => {
+  const c = await login("admin");
+  const { token, csrf } = await makeToken(c, "short lived", "read");
+  const call = api(token);
+  assert.equal((await call("/me")).status, 200);
+
+  const page = await c("/admin/tokens");
+  const id = (page.text.match(/action="\/admin\/tokens\/(\d+)\/revoke"/g) || [])
+    .map((a) => Number(a.match(/(\d+)/)[1]))
+    .find((n) => page.text.includes(`${n}/revoke`));
+  assert.ok(id, "the list has a revoke form");
+  const revoked = await c(`/admin/tokens/${id}/revoke`, form({ _csrf: csrf }));
+  assert.equal(revoked.status, 302);
+  assert.match(revoked.headers.get("location"), /\/admin\/tokens\?revoked=/);
+
+  assert.equal((await call("/me")).status, 401, "the revoked token is dead");
+  assert.equal((await call("/items")).status, 401);
+
+  const anon = api(null);
+  const missing = await anon("/nope");
+  assert.equal(missing.status, 404);
+  assert.equal(missing.json.error.code, "not_found");
+  assert.match(missing.headers.get("content-type"), /application\/json/);
+  const wrongMethod = await anon("/me", { method: "DELETE" });
+  assert.ok([401, 404, 405].includes(wrongMethod.status));
+});
+
+test("api: token management over the API needs an admin session, not a token", async () => {
+  const c = await login("admin");
+  const { token: writeToken } = await makeToken(c, "admin-ish", "write");
+  assert.equal((await api(writeToken)("/tokens")).status, 403, "a write token is not an admin session");
+
+  // The same admin session that owns the cookie jar can use the API directly.
+  const asSession = async (path, init = {}) => c(`/api/v1${path}`, init);
+  const listed = await asSession("/tokens");
+  assert.equal(listed.status, 200);
+  const parsed = JSON.parse(listed.text);
+  assert.ok(parsed.tokens.length >= 1);
+  assert.ok(parsed.tokens.every((t) => typeof t.prefix === "string" && !("hash" in t)), "hashes never leave the server");
+
+  const created = await asSession("/tokens", jsonBody({ name: "via api", scope: "read" }));
+  assert.equal(created.status, 201);
+  const body = JSON.parse(created.text);
+  assert.match(body.token, /^cosas_/);
+  assert.match(body.warning, /not shown again/);
+  assert.equal((await api(body.token)("/me")).status, 200, "the token works immediately");
+
+  const revoked = await asSession(`/tokens/${body.id}`, { method: "DELETE" });
+  assert.equal(revoked.status, 200);
+  assert.equal((await api(body.token)("/me")).status, 401);
+});
+

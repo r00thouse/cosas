@@ -344,6 +344,29 @@ cmd_test() {
     check "12.23 /add?code= → 302 to the sticker" "302 $APP_URL/r/$first" "$redir"
   fi
 
+  # API (§8.12/§8.13): an admin mints a read token in the web app, uses it, revokes it.
+  local tokpage csrf tok
+  tokpage=$(curl -s -b "$jar" --max-time 5 "$APP_URL/admin/tokens")
+  csrf=$(grep -o 'name="_csrf" value="[^"]*"' <<<"$tokpage" | head -1 | cut -d'"' -f4)
+  if [[ -z $csrf ]]; then
+    warn "12.33 could not read the CSRF field on /admin/tokens"; fails=$((fails + 1))
+  else
+    tok=$(curl -s -b "$jar" --max-time 5 -X POST "$APP_URL/admin/tokens" \
+      -d "_csrf=$csrf" -d 'name=dev.sh smoke' -d 'scope=read' \
+      | grep -o 'data-token>[^<]*' | cut -d'>' -f2)
+    if [[ $tok == cosas_* ]]; then ok "12.33 admin creates a token at /admin/tokens"
+    else warn "12.33 no token in the created panel"; fails=$((fails + 1)); fi
+    check "12.33 /api/v1/me with the token" 200 "$(code -H "authorization: Bearer $tok" "$APP_URL/api/v1/me")"
+    check "12.33 a read token cannot write" 403 "$(code -H "authorization: Bearer $tok" -X POST -H 'content-type: application/json' -d '{"name":"x","category":"y"}' "$APP_URL/api/v1/items")"
+    check "12.33 /api/v1 without a token → 401" 401 "$(code "$APP_URL/api/v1/items")"
+    check "12.33 /api/v1/docs is public" 200 "$(code "$APP_URL/api/v1/docs")"
+    check "12.33 an unknown API path is a JSON 404" 404 "$(code "$APP_URL/api/v1/nope")"
+    local tid
+    tid=$(curl -s -b "$jar" --max-time 5 "$APP_URL/admin/tokens" | grep -o 'action="/admin/tokens/[0-9]*/revoke"' | grep -o '[0-9]\+' | head -1)
+    curl -s -o /dev/null -b "$jar" --max-time 5 -X POST "$APP_URL/admin/tokens/$tid/revoke" -d "_csrf=$csrf"
+    check "12.33 a revoked token is refused" 401 "$(code -H "authorization: Bearer $tok" "$APP_URL/api/v1/me")"
+  fi
+
   # rate limit: 31 rapid reads of a valid-shaped code must end in 429 (§5.4)
   local last
   for i in $(seq 1 31); do last=$(code "$APP_URL/r/$first"); done

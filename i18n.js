@@ -21,6 +21,7 @@ export const STRINGS = {
   "role.member": { en: "reader", es: "lectura" },
   "nav.ui_lang": { en: "Language", es: "Idioma" },
   "nav.export": { en: "Export CSV", es: "Exportar CSV" },
+  "nav.tokens": { en: "API tokens", es: "Tokens de API" },
 
   "auth.login_cta": {
     en: "Continue with Kanidm",
@@ -245,9 +246,45 @@ export const STRINGS = {
     es: "Esa cosa ya tiene el máximo de fotos.",
   },
 
+  "tokens.title": { en: "API tokens", es: "Tokens de API" },
+  "tokens.intro": {
+    en: "Tokens let other apps read and write the inventory over the JSON API. Read-only tokens cannot change anything. The full token is shown once, when you create it.",
+    es: "Los tokens permiten que otras apps lean y escriban el inventario por la API JSON. Los tokens de solo lectura no pueden cambiar nada. El token completo se muestra una sola vez, al crearlo.",
+  },
+  "tokens.auth_hint": {
+    en: "Send it as an Authorization header: Bearer cosas_…",
+    es: "Se envía en el encabezado Authorization: Bearer cosas_…",
+  },
+  "tokens.docs": { en: "API documentation", es: "Documentación de la API" },
+  "tokens.create": { en: "New token", es: "Nuevo token" },
+  "tokens.name": { en: "Name", es: "Nombre" },
+  "tokens.name_hint": { en: "What will use it, like “label printer” or “website”.", es: "Qué lo va a usar, como “impresora de etiquetas” o “sitio web”." },
+  "tokens.scope": { en: "Scope", es: "Alcance" },
+  "tokens.scope_read": { en: "Read only", es: "Solo lectura" },
+  "tokens.scope_write": { en: "Read and write", es: "Lectura y escritura" },
+  "tokens.create_submit": { en: "Create token", es: "Crear token" },
+  "tokens.created": { en: "Token created", es: "Token creado" },
+  "tokens.created_hint": {
+    en: "Copy it now. It is stored hashed and cannot be shown again.",
+    es: "Copiálo ahora. Se guarda hasheado y no se puede volver a mostrar.",
+  },
+  "tokens.copy": { en: "Copy", es: "Copiar" },
+  "tokens.copied": { en: "Copied", es: "Copiado" },
+  "tokens.list": { en: "Existing tokens", es: "Tokens existentes" },
+  "tokens.empty": { en: "No tokens yet.", es: "Todavía no hay tokens." },
+  "tokens.col_name": { en: "Name", es: "Nombre" },
+  "tokens.col_prefix": { en: "Starts with", es: "Empieza con" },
+  "tokens.col_scope": { en: "Scope", es: "Alcance" },
+  "tokens.col_created": { en: "Created", es: "Creado" },
+  "tokens.col_used": { en: "Last used", es: "Último uso" },
+  "tokens.never_used": { en: "Never", es: "Nunca" },
+  "tokens.revoked_at": { en: "Revoked {when}", es: "Revocado {when}" },
+  "tokens.revoke": { en: "Revoke", es: "Revocar" },
+  "tokens.revoked_flash": { en: "Token revoked.", es: "Token revocado." },
+  "tokens.readonly": { en: "Only admins can create and revoke tokens.", es: "Solo los admins pueden crear y revocar tokens." },
+
   "footer.made_by": { en: "for the hacklab, with no dependencies", es: "para el hacklab, sin dependencias" },
 };
-
 /** t('key', {name: 'x'}) with placeholders written as {name} in the strings. */
 export function makeT(lang) {
   return function t(key, vars) {

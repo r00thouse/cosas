@@ -18,6 +18,8 @@ Barebones inventory for a hacklab / hackerspace.
   optional crop step after picking one.
 - Responsive from a 390 px phone up, installable as a PWA, works offline for the shell.
 - Two languages: en, es.
+- A JSON API at `/api/v1` with admin-created tokens (`read` or `write`), plus the
+  [API guide](API.md) and an OpenAPI description served by the app itself.
 - `docker compose` deployment behind the operator's existing nginx (TLS terminated
   there; the app speaks plain HTTP).
 
@@ -43,18 +45,20 @@ How to test it, layer by layer, is in [`TESTING.md`](TESTING.md).
 
 | Path | What |
 |---|---|
+| [`API.md`](API.md) | Integration guide for the JSON API: tokens, curl and Python examples, error table, conventions |
+| [`openapi.json`](openapi.json) | OpenAPI 3 description of `/api/v1` |
 | [`SPEC.md`](SPEC.md) | The complete spec: routes, schema, OIDC, codes/QR, i18n, ops, acceptance checklist, build order, decision log |
 | [`TESTING.md`](TESTING.md) | Manual test guide for the local platform |
 | [`dev.sh`](dev.sh) | Powers on / off / resets / smoke-tests the local platform (plain node, no build) |
 | [`compose.yaml`](compose.yaml) | Production-shaped: app only, published on all interfaces (firewall it), `${DB_DIR}`/`${PHOTO_HOST_DIR}` bind mounts, knobs from `.env` |
 | [`.env.example`](.env.example) | Operator configuration reference |
-| `server.js`, `store.js`, `oidc.js`, `code.js`, `codes.js`, `views.js`, `i18n.js`, `html.js`, `security.js`, `config.js`, `qrcode.js`, `multipart.js`, `photos.js`, `assets.js` | The app: no framework, no build step (three front-end deps: QR encode, QR decode, cropper) |
-| `db/migrations/` | Schema migrations, applied at boot (`001_init` … `004_item_photos`) |
+| `server.js`, `store.js`, `api.js`, `tokens.js`, `oidc.js`, `code.js`, `codes.js`, `views.js`, `i18n.js`, `html.js`, `security.js`, `config.js`, `qrcode.js`, `multipart.js`, `photos.js`, `assets.js` | The app: no framework, no build step (three front-end deps: QR encode, QR decode, cropper) |
+| `db/migrations/` | Schema migrations, applied at boot (`001_init` … `006_api_tokens`) |
 | `public/` | CSS, browser scripts (`app.js`, `scan.js`), `sw.js`, manifest, icons |
 | `package.json`, `package-lock.json` | Runtime deps: `qrcode-generator` (server-side sticker SVG) and `jsqr` (camera decoding, served at `/vendor/jsQR.js`) |
 | `tools/mock-idp/` | Dev-only stand-in for Kanidm (PKCE + ES256, same shape) |
 | `tools/gen-codes.js`, `tools/gen-icons.js` | Sticker codes and PWA icons from the CLI (both zero-dep) |
-| `tools/test/` | Unit (`code`, `upload`, `qr`) and end-to-end tests (`npm test`, `npm run test:e2e`) |
+| `tools/test/` | Unit (`code`, `upload`, `qr`, `tokens`) and end-to-end tests (`npm test`, `npm run test:e2e`) |
 
 ## Production
 

@@ -37,6 +37,12 @@ export function loadConfig(env = process.env) {
     trustProxy: env.TRUST_PROXY === "1",
     logLevel: env.LOG_LEVEL || "info",
     skipDiscoveryCheck: env.SKIP_DISCOVERY_CHECK === "1",
+    // Optional (§8.12): browser origins allowed to call the JSON API. Empty means no
+    // CORS at all, which is right for server-to-server integrations; `*` allows any.
+    apiCorsOrigins: (env.API_CORS_ORIGINS || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
     // Optional override; discovered at boot otherwise (§4.3 uses discovery's value).
     oidcIssuer: env.OIDC_ISSUER || "",
   };

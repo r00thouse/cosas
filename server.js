@@ -13,6 +13,8 @@ import { randomUUID } from "node:crypto";
 import { loadConfig } from "./config.js";
 import { openDb, log } from "./db/index.js";
 import { createStore, Conflict, STATUSES, QTY_MODES } from "./store.js";
+import { createTokens, SCOPES } from "./tokens.js";
+import { createApi } from "./api.js";
 import { normalize as normalizeCode, parse as parseCode, normalizeScan } from "./code.js";
 import { parseSheetQuery, sheetCodes, freshCode, stickerUrl } from "./codes.js";
 import { boundaryOf, parseMultipart, MultipartError } from "./multipart.js";
@@ -721,6 +723,37 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     });
   }
 
+  // ------------------------------------------------------------- tokens (§8.13)
+
+  function handleTokens(req, res, session, url) {
+    const c = ctxFor(req, session, {
+      revokedId: Number(url.searchParams.get("revoked")) || 0,
+      tokenList: tokens.list(),
+    });
+    sendHtml(req, res, 200, V.tokensPage(c));
+  }
+
+  function postTokens(req, res, session, { form }) {
+    const name = String(form.name ?? "").trim().slice(0, 100);
+    const scope = SCOPES.includes(form.scope) ? form.scope : "read";
+    if (!name) {
+      const c = ctxFor(req, session, { tokenList: tokens.list(), tokenError: "err.field_required", name, scope });
+      return sendHtml(req, res, 422, V.tokensPage(c));
+    }
+    const made = tokens.create({ name, scope, actor: session.sub });
+    log("info", "api_token.create", { id: made.row.id, name, scope, actor: session.sub });
+    // The plaintext exists only in this response: it is not stored, so it cannot be
+    // shown again. Rendering instead of redirecting keeps it in the one page.
+    const c = ctxFor(req, session, { tokenList: tokens.list(), createdToken: made.token, createdRow: made.row });
+    sendHtml(req, res, 201, V.tokensPage(c));
+  }
+
+  function postTokensRevoke(req, res, session, { id }) {
+    const row = tokens.revoke(Number(id));
+    log("info", "api_token.revoke", { id: Number(id), actor: session.sub, revoked: Boolean(row) });
+    redirect(res, `/admin/tokens?revoked=${row ? row.id : 0}`);
+  }
+
   async function handleLogin(req, res, url) {
     const next = safeNext(url.searchParams.get("next") || "/");
     const { verifier, challenge } = pkcePair();
@@ -848,8 +881,6 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
   }
 
   // ---------------------------------------------------------------- routing
-
-  // handler(req, res, session, url, params) — `auth`: anon | member (admin role)
   const ROUTES = [
     ["GET", "/healthz", (req, res) => handleHealthz(req, res), "anon"],
     ["GET", "/", (req, res, s, url) => handleList(req, res, s, url), "anon"],
@@ -880,6 +911,9 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     ["GET", "/export.csv", (req, res) => handleExport(req, res), "member"],
     ["GET", "/codes", (req, res, s, url) => handleCodes(req, res, s, url), "member"],
     ["GET", "/codes/svg", (req, res, s, url) => handleCodesSvg(req, res, s, url), "member"],
+    ["GET", "/admin/tokens", (req, res, s, url) => handleTokens(req, res, s, url), "member"],
+    ["POST", "/admin/tokens", postTokens, "member"],
+    ["POST", "/admin/tokens/:id/revoke", postTokensRevoke, "member"],
     ["GET", "/static/:file", (req, res, s, url) => handleStatic(req, res, url.pathname, url), "anon"],
   ];
 
@@ -960,9 +994,33 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     return route.handler(req, res, session, url, route.params);
   }
 
+  // SPEC.md §8.13. Tokens are rows, never cookies: an admin creates them here and a
+  // client sends them as `Authorization: Bearer cosas_…` to `/api/v1`.
+  const tokens = createTokens(db);
+
+  // SPEC.md §8.12. The JSON API is a sibling of the page routes: it is matched
+  // before `dispatch`, so no CSRF token or HTML error page applies to it.
+  const api = createApi(cfg, { db, store, tokens, log, sessionOf: (req) => sessions.read(req), readForm, now });
+
   const server = createServer((req, res) => {
     const rid = randomUUID().slice(0, 8);
     const started = now();
+    const pathname = (req.url || "").split("?")[0];
+    // The API owns its headers (CORS, content-type, cache) and its errors, so it is
+    // dispatched before the page pipeline adds the HTML-minded security headers.
+    if (pathname === "/api" || pathname.startsWith("/api/")) {
+      res.on("finish", () => {
+        log(cfg.logLevel === "debug" ? "info" : "debug", "http", {
+          rid,
+          method: req.method,
+          path: pathname,
+          status: res.statusCode,
+          ms: now() - started,
+          api: true,
+        });
+      });
+      return api.serve(req, res);
+    }
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
     res.setHeader("cache-control", "no-store");
     res.on("finish", () => {

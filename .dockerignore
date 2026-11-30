@@ -15,3 +15,6 @@ tools/mock-idp
 tools/test
 compose*.yaml
 *.md
+# The running app serves these two at /api/v1/docs and /api/v1/openapi.json.
+!API.md
+!openapi.json

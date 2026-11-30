@@ -1,0 +1,369 @@
+# cosas API v1
+
+The inventory has a JSON API at `/api/v1`. It is the same store the web app uses:
+anything you write here shows up on the item page and in the CSV export, and vice
+versa. This page is also served by the app itself at `GET /api/v1/docs`, and the
+machine-readable description is at `GET /api/v1/openapi.json`.
+
+- Base URL: `https://<your-host>/api/v1`
+- Auth: `Authorization: Bearer cosas_…`
+- Bodies and answers: JSON (`application/json`), except photo bytes and the CSV.
+- Errors: always JSON, always `{"error": {"code", "message", "fields?"}}`.
+
+---
+
+## 1. Getting a token
+
+Only an admin can create tokens, in the **web app**, not over the API:
+
+1. Sign in and open **API tokens** in the header menu (`/admin/tokens`).
+2. Name it after the client ("label printer", "website", "home assistant").
+3. Pick a scope:
+   - **Read only** — `GET` everything. Any write is `403`.
+   - **Read and write** — everything an admin can do, including deleting items.
+4. Press **Create token** and copy the value. It is shown once; the server keeps
+   only a prefix and a SHA-256 hash, so a database copy cannot be replayed.
+
+```
+cosas_ynMhbUYxZXVy92AxrezTsqYGjK9Cm80XAQJGbaV04UA
+```
+
+Revoking is immediate: the next request with that token is a `401`.
+
+Do not put a token in a URL, a git repository or client-side JavaScript. Send it
+in the `Authorization` header only.
+
+---
+
+## 2. Quickstart
+
+```bash
+export COSAS=https://inventory.example.org/api/v1
+export COSAS_TOKEN=cosas_…
+
+curl -s "$COSAS/me" -H "Authorization: Bearer $COSAS_TOKEN"
+# {"kind":"token","id":3,"name":"website","scope":"read","role":"member"}
+```
+
+```bash
+# What is in the lab right now?
+curl -s "$COSAS/items?per_page=5" -H "Authorization: Bearer $COSAS_TOKEN"
+
+# Find the PSUs
+curl -s "$COSAS/items?q=psu&status=available" -H "Authorization: Bearer $COSAS_TOKEN"
+
+# Take one out of stock
+curl -s -X POST "$COSAS/items/2h000000nf6h9ssf/qty" \
+  -H "Authorization: Bearer $COSAS_TOKEN" \
+  -H "content-type: application/json" \
+  -d '{"delta":-1}'
+```
+
+A list answer:
+
+```json
+{
+  "items": [
+    {
+      "id": 42,
+      "code": "2h000000nf6h9ssf",
+      "code_pretty": "2H00-0000-NF6H-9SSF",
+      "sticker_url": "https://inventory.example.org/r/2h000000nf6h9ssf",
+      "name": "PSU ATX 500 W",
+      "category": "psu",
+      "model": "CX500",
+      "serial": "",
+      "location": "shelf b",
+      "status": "available",
+      "held_by": "",
+      "thanks_to": "",
+      "for_sale": false,
+      "qty_mode": "count",
+      "qty": 3,
+      "notes": "",
+      "photo_count": 1,
+      "deleted": false,
+      "deleted_at": null,
+      "created_at": "2026-03-02T18:11:04.221Z",
+      "updated_at": "2026-04-19T09:02:55.104Z"
+    }
+  ],
+  "page": 1,
+  "per_page": 5,
+  "total": 137,
+  "pages": 28
+}
+```
+
+---
+
+## 3. Conventions
+
+| Thing | Rule |
+| --- | --- |
+| Item `code` | 16 chars from Crockford base32 (`0-9 A-Z` minus `I L O U`). Case-insensitive; `2h000000nf6h9ssf` and `2H000000NF6H9SSF` are the same item. |
+| `code_pretty` | The same code in `XXXX-XXXX-XXXX-XXXX`, for printing and logs. |
+| `sticker_url` | Where a scan lands: `<origin>/r/<lowercase code>`. |
+| `status` | `available`, `in_use`, `broken`, `missing`. |
+| `qty_mode` | `count` (a number of things) or `bin` (a bin, `qty` is the count inside). |
+| `for_sale` | Boolean. `true` also publishes the item in the anonymous shop window on `/`. |
+| `deleted` | Soft delete. Deleted items answer `410`, not `404`, and can be restored. |
+| Timestamps | ISO 8601 UTC strings, e.g. `2026-04-19T09:02:55.104Z`. |
+| Limits | `name` ≤ 200, `category` ≤ 100, `model`/`serial`/`location`/`held_by`/`thanks_to` ≤ 200, `notes` ≤ 4000, `qty` 0..100000. |
+
+Empty strings are valid for the optional text fields. Send `""` to clear one.
+
+### Unknown vs gone
+
+A sticker code can be in three states, and the API mirrors the page:
+
+| State | Answer |
+| --- | --- |
+| Unknown code (bad checksum, never issued) | `404 not_found` |
+| Code was revoked by a rebind | `410 gone` |
+| Item was deleted | `410 gone` |
+| Live item | `200` |
+
+`POST /items/:code/restore` is the one endpoint that accepts a deleted item.
+
+---
+
+## 4. Endpoints
+
+Writes need a `write` token. `POST /tokens` and `DELETE /tokens/:id` need an
+admin **browser session**; a token is always refused there.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/` | Index: versions, links, endpoint map. No token needed. |
+| `GET` | `/health` | Liveness probe. No token needed. |
+| `GET` | `/docs` | This document, as Markdown. No token needed. |
+| `GET` | `/openapi.json` | OpenAPI 3 description. No token needed. |
+| `GET` | `/me` | Who the credential is. |
+| `GET` | `/items` | List and filter. |
+| `POST` | `/items` | Register an item. |
+| `GET` | `/items/:code` | One item. |
+| `PATCH`, `PUT` | `/items/:code` | Edit fields (partial; `PUT` behaves the same). |
+| `DELETE` | `/items/:code` | Soft-delete. |
+| `POST` | `/items/:code/status` | Change status only. |
+| `POST` | `/items/:code/qty` | Set or bump the quantity. |
+| `POST` | `/items/:code/rebind` | Give the item a fresh sticker code. |
+| `POST` | `/items/:code/restore` | Un-delete. |
+| `GET` | `/items/:code/photos` | List photos. |
+| `POST` | `/items/:code/photos` | Upload one or more photos. |
+| `GET` | `/items/:code/photos/:id` | Photo bytes. |
+| `DELETE` | `/items/:code/photos/:id` | Remove a photo. |
+| `POST` | `/bulk` | Apply the same fields to many items. |
+| `GET` | `/codes?n=` | Mint unused sticker codes. |
+| `GET` | `/export.csv` | The full inventory as CSV. |
+| `GET` | `/tokens` | List tokens (admin session). |
+| `POST` | `/tokens` | Create a token (admin session). |
+| `DELETE` | `/tokens/:id` | Revoke a token (admin session). |
+
+### GET /items
+
+Query parameters, all optional and combinable:
+
+| Param | Meaning |
+| --- | --- |
+| `q` | Free text over name, model, serial, category, location, held_by, notes. |
+| `category` | Exact category. |
+| `status` | One of the four statuses. |
+| `for_sale` | `1` to keep only items marked for sale. |
+| `page` | 1-based. Default `1`. |
+| `per_page` | 1..200. Default `50`. |
+
+Always live items only, newest change first (`updated_at DESC`).
+
+### POST /items
+
+```json
+{"name": "Oscilloscope", "category": "test", "location": "bench 2", "qty": 1}
+```
+
+`code` is optional: omit it and the server mints a fresh sticker. Pass one when
+you are registering against a sticker that is already printed. `409 conflict`
+means the code is in use. The `Location` header of a `201` is the new item.
+
+### PATCH /items/:code
+
+Send only the fields you want to change. `name` and `category` may not become
+empty. `qty` here is an absolute value; prefer `/qty` for increments because it
+is atomic.
+
+### POST /items/:code/qty
+
+Exactly one of `qty` (absolute, `0..100000`) or `delta` (non-zero integer,
+`±100000`). Sending both, or neither, is `422`.
+
+```json
+{"delta": -1}
+```
+
+The server clamps the result to `0..100000`, so a double scan at zero is not an
+error.
+
+### POST /items/:code/rebind
+
+Retires the current sticker and answers `{"item": {...}, "old_code": "…"}`. The
+old code is remembered, so scanning it later gives `410 gone` instead of
+`404`. Use this when a sticker is damaged, not to "fix" a typo.
+
+### POST /bulk
+
+```json
+{"ids": [42, 43, 44], "fields": {"location": "shelf c", "for_sale": true}}
+```
+
+Allowed fields: `status`, `category`, `location`, `held_by`, `thanks_to`,
+`for_sale`. Up to 500 ids. Answers `{"updated": 3, "fields": ["location", "for_sale"]}`.
+Unlike the web form, an explicit `""` clears a text field.
+
+### GET /codes?n=
+
+Returns `n` freshly generated codes that are not in use yet (1..500):
+
+```json
+{"codes": [{"code": "2h000000nf6h9ssf", "code_pretty": "2H00-0000-NF6H-9SSF", "sticker_url": "https://…/r/2h000000nf6h9ssf"}]}
+```
+
+Codes are minted offline-verifiable (an HMAC), so they do not need a row in the
+database until an item claims them. This endpoint needs a `write` token because it
+spends the code space.
+
+### Photos
+
+Photos are JPEG, PNG or WebP, at most 8 MB each and 8 per item.
+
+Upload as JSON with a data URL:
+
+```json
+{"photo": "data:image/jpeg;base64,/9j/4AAQ…"}
+```
+
+or as multipart with the field `photo` repeated for several files:
+
+```bash
+curl -s -X POST "$COSAS/items/$CODE/photos" \
+  -H "Authorization: Bearer $COSAS_TOKEN" \
+  -F photo=@bench.jpg -F photo=@label.jpg
+```
+
+Both answer `201 {"photos": [{id, url, created_at}], "item": {...}}`. The `url`
+points at the API path for the bytes:
+
+```bash
+curl -s "$COSAS/items/$CODE/photos/$ID" -H "Authorization: Bearer $COSAS_TOKEN" -o photo.jpg
+```
+
+The photo list is also available on the item as `photo_count`.
+
+### GET /export.csv
+
+The same 15 columns as the web export, UTF-8, CRLF, quoted cells, newest last:
+
+```
+code,name,category,model,serial,location,status,held_by,thanks_to,for_sale,qty,notes,photos,created_at,updated_at
+```
+
+---
+
+## 5. Errors
+
+```json
+{
+  "error": {
+    "code": "validation",
+    "message": "Some fields are missing or invalid.",
+    "fields": {"qty": "integer 0..100000"}
+  }
+}
+```
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `bad_request` | The body is not a JSON object. |
+| 401 | `unauthorized` | Missing, unknown or revoked token. |
+| 403 | `forbidden` | A `read` token tried to write, or a token tried to manage tokens. |
+| 404 | `not_found` | No such code, item, photo or endpoint. |
+| 405 | `method_not_allowed` | The path exists but not for that verb. |
+| 409 | `conflict` | The sticker is already in use, or a restore collided. |
+| 410 | `gone` | The item is deleted or the sticker was retired. |
+| 413 | `too_large` | Body over 12 MB, or a photo over 8 MB. |
+| 422 | `validation` | A field is missing, out of range or the wrong type. `fields` names it. |
+| 429 | `rate_limited` | More than 240 requests a minute for this token/IP. Retry after `Retry-After` seconds. |
+| 500 | `internal` | A bug. It is logged with a request id on the server. |
+
+Retrying: `429` and `5xx` are safe to retry with backoff. `409` and `422` are
+not — fix the payload first.
+
+---
+
+## 6. Agents: a compact contract
+
+If you are an automated client, this is the whole shape you need.
+
+```python
+import json, urllib.request
+
+BASE = "https://inventory.example.org/api/v1"
+TOKEN = "cosas_…"
+
+def call(method, path, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(BASE + path, data=data, method=method)
+    req.add_header("Authorization", "Bearer " + TOKEN)
+    if data: req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status, json.load(r) if "json" in r.headers.get("content-type", "") else r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+# Find it, then decrement it.
+status, page = call("GET", "/items?q=arduino&status=available")
+item = page["items"][0]
+status, out = call("POST", f"/items/{item['code']}/qty", {"delta": -1})
+```
+
+Rules of thumb:
+
+1. Start with `GET /me` to confirm the token and its scope.
+2. Use `code`, not `id`, in URLs. `id` is a database detail and is only stable for
+   the life of the row.
+3. A `410` means "this sticker used to be something, it is not any more". Do not
+   retry and do not treat it as a network error.
+4. Read `error.fields` before resubmitting a `422`.
+5. Poll `GET /items?page=1` rather than the CSV if you only need changes; CSV is
+   for a full snapshot and is a single request over the whole table.
+6. Do not create a new item to change one: `PATCH` the existing code. Rebinding
+   (`/rebind`) is for damaged stickers only.
+
+### Idempotency
+
+There is no `Idempotency-Key` header. The safe patterns are:
+
+- `POST /status`, `PATCH` and `/qty` with `{"qty": n}` are naturally idempotent.
+- For `{"delta": ±1}`, a retried request applied twice will double count. If that
+  matters, send the absolute `qty` you observed instead.
+
+---
+
+## 7. CORS
+
+The API is same-origin by default. If a browser app on another origin must call
+it, the operator sets `API_CORS_ORIGINS` (comma-separated, or `*`) in the
+environment. Preflight `OPTIONS` is answered without a token; the actual request
+still needs one.
+
+Tokens are bearer credentials: an origin allowed by CORS can read any token the
+browser was given. Keep the list narrow, and prefer a server-side integration.
+
+---
+
+## 8. Webhooks and limits
+
+There are no webhooks: poll `GET /items` (it is ordered by `updated_at`) or run a
+scheduled `GET /export.csv`. The API is intentionally small — if you need
+something it does not do, the CSV export and the SQLite file are the escape
+hatches, not a new endpoint written from the client side.

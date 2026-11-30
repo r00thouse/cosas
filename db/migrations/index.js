@@ -5,5 +5,6 @@ import * as m2 from "./002_code_history.js";
 import * as m3 from "./003_photo.js";
 import * as m4 from "./004_item_photos.js";
 import * as m5 from "./005_thanks_and_sale.js";
+import * as m6 from "./006_api_tokens.js";
 
-export default [m1, m2, m3, m4, m5].sort((a, b) => a.version - b.version);
+export default [m1, m2, m3, m4, m5, m6].sort((a, b) => a.version - b.version);

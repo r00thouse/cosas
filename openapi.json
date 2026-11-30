@@ -1,0 +1,720 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "cosas API",
+    "version": "1.0.0",
+    "description": "Inventory API for the hacklab. Read API.md for the narrative guide.\n\nAuth: `Authorization: Bearer cosas_…`. Tokens are created by an admin in the web app at /admin/tokens. A `read` token can only GET; a `write` token can do everything an admin can.",
+    "license": { "name": "MIT" }
+  },
+  "servers": [{ "url": "/api/v1", "description": "Same origin as the web app" }],
+  "security": [{ "bearer": [] }],
+  "tags": [
+    { "name": "meta", "description": "Index, health, docs and identity" },
+    { "name": "items", "description": "The inventory" },
+    { "name": "photos", "description": "Item photos" },
+    { "name": "bulk", "description": "Many items, one field set" },
+    { "name": "codes", "description": "Sticker codes" },
+    { "name": "tokens", "description": "Admin-only token management (browser session, not a token)" }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearer": { "type": "http", "scheme": "bearer", "bearerFormat": "cosas_<43 base64url chars>" }
+    },
+    "parameters": {
+      "code": {
+        "name": "code",
+        "in": "path",
+        "required": true,
+        "description": "16-char Crockford base32 sticker code, case-insensitive.",
+        "schema": { "type": "string", "pattern": "^[0-9A-Za-z]{16}$" }
+      },
+      "photoId": {
+        "name": "photoId",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "integer", "minimum": 1 }
+      },
+      "page": { "name": "page", "in": "query", "schema": { "type": "integer", "minimum": 1, "default": 1 } },
+      "perPage": {
+        "name": "per_page",
+        "in": "query",
+        "schema": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 }
+      },
+      "q": { "name": "q", "in": "query", "description": "Free text over name, model, serial, category, location, held_by, notes.", "schema": { "type": "string", "maxLength": 100 } },
+      "category": { "name": "category", "in": "query", "schema": { "type": "string", "maxLength": 100 } },
+      "status": { "name": "status", "in": "query", "schema": { "$ref": "#/components/schemas/Status" } },
+      "forSale": { "name": "for_sale", "in": "query", "description": "`1` keeps only items marked for sale.", "schema": { "type": "string", "enum": ["1"] } }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "Missing, unknown or revoked token.",
+        "headers": { "WWW-Authenticate": { "schema": { "type": "string" }, "example": "Bearer realm=\"cosas\"" } },
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "Forbidden": {
+        "description": "A read token tried to write, or a token tried to manage tokens.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "NotFound": {
+        "description": "No such code, item, photo or endpoint.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "Gone": {
+        "description": "The item is deleted or the sticker was retired by a rebind.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "Conflict": {
+        "description": "The sticker is already in use.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "Validation": {
+        "description": "A field is missing, out of range or the wrong type; `error.fields` names it.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "RateLimited": {
+        "description": "More than 240 requests per minute for this token or IP.",
+        "headers": { "Retry-After": { "schema": { "type": "integer" }, "description": "Seconds to wait." } },
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      }
+    },
+    "schemas": {
+      "Status": { "type": "string", "enum": ["available", "in_use", "broken", "missing"] },
+      "QtyMode": { "type": "string", "enum": ["count", "bin"] },
+      "Item": {
+        "type": "object",
+        "required": ["id", "code", "name", "category", "status", "qty", "deleted"],
+        "properties": {
+          "id": { "type": "integer" },
+          "code": { "type": "string", "example": "2h000000nf6h9ssf" },
+          "code_pretty": { "type": "string", "example": "2H00-0000-NF6H-9SSF" },
+          "sticker_url": { "type": "string", "format": "uri" },
+          "name": { "type": "string", "maxLength": 200 },
+          "category": { "type": "string", "maxLength": 100 },
+          "model": { "type": "string", "maxLength": 200 },
+          "serial": { "type": "string", "maxLength": 200 },
+          "location": { "type": "string", "maxLength": 200 },
+          "status": { "$ref": "#/components/schemas/Status" },
+          "held_by": { "type": "string", "maxLength": 200 },
+          "thanks_to": { "type": "string", "maxLength": 200 },
+          "for_sale": { "type": "boolean" },
+          "qty_mode": { "$ref": "#/components/schemas/QtyMode" },
+          "qty": { "type": "integer", "minimum": 0, "maximum": 100000 },
+          "notes": { "type": "string", "maxLength": 4000 },
+          "photo_count": { "type": "integer", "minimum": 0 },
+          "deleted": { "type": "boolean" },
+          "deleted_at": { "type": "string", "format": "date-time", "nullable": true },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "ItemInput": {
+        "type": "object",
+        "required": ["name", "category"],
+        "properties": {
+          "code": { "type": "string", "description": "Optional; a fresh sticker is minted when omitted." },
+          "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "category": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "model": { "type": "string", "maxLength": 200 },
+          "serial": { "type": "string", "maxLength": 200 },
+          "location": { "type": "string", "maxLength": 200 },
+          "status": { "$ref": "#/components/schemas/Status" },
+          "held_by": { "type": "string", "maxLength": 200 },
+          "thanks_to": { "type": "string", "maxLength": 200 },
+          "for_sale": { "type": "boolean" },
+          "qty_mode": { "$ref": "#/components/schemas/QtyMode" },
+          "qty": { "type": "integer", "minimum": 0, "maximum": 100000 },
+          "notes": { "type": "string", "maxLength": 4000 }
+        }
+      },
+      "ItemPatch": {
+        "type": "object",
+        "description": "Only the fields present are changed. `name` and `category` may not become empty.",
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "category": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "model": { "type": "string", "maxLength": 200 },
+          "serial": { "type": "string", "maxLength": 200 },
+          "location": { "type": "string", "maxLength": 200 },
+          "status": { "$ref": "#/components/schemas/Status" },
+          "held_by": { "type": "string", "maxLength": 200 },
+          "thanks_to": { "type": "string", "maxLength": 200 },
+          "for_sale": { "type": "boolean" },
+          "qty_mode": { "$ref": "#/components/schemas/QtyMode" },
+          "qty": { "type": "integer", "minimum": 0, "maximum": 100000 },
+          "notes": { "type": "string", "maxLength": 4000 }
+        }
+      },
+      "ItemPage": {
+        "type": "object",
+        "required": ["items", "page", "per_page", "total", "pages"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/Item" } },
+          "page": { "type": "integer" },
+          "per_page": { "type": "integer" },
+          "total": { "type": "integer" },
+          "pages": { "type": "integer" }
+        }
+      },
+      "Photo": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer" },
+          "url": { "type": "string", "format": "uri" },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "Token": {
+        "type": "object",
+        "description": "Token metadata. The plaintext exists only in the 201 answer of POST /tokens.",
+        "properties": {
+          "id": { "type": "integer" },
+          "name": { "type": "string" },
+          "prefix": { "type": "string", "example": "cosas_3fK9xQ2m" },
+          "scope": { "type": "string", "enum": ["read", "write"] },
+          "created_by": { "type": "string" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "last_used_at": { "type": "string", "format": "date-time", "nullable": true },
+          "revoked_at": { "type": "string", "format": "date-time", "nullable": true }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": ["code", "message"],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": ["bad_request", "unauthorized", "forbidden", "not_found", "method_not_allowed", "conflict", "gone", "too_large", "validation", "rate_limited", "internal"]
+              },
+              "message": { "type": "string" },
+              "fields": { "type": "object", "additionalProperties": { "type": "string" } }
+            }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/": {
+      "get": {
+        "tags": ["meta"],
+        "summary": "Index",
+        "description": "Version, links and the endpoint map. Needs no token.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The API index.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "name": { "type": "string" },
+                    "version": { "type": "string" },
+                    "api_root": { "type": "string" },
+                    "docs": { "type": "string" },
+                    "openapi": { "type": "string" },
+                    "auth": { "type": "string" },
+                    "scope": { "type": "string", "nullable": true },
+                    "endpoints": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": ["meta"],
+        "summary": "Health probe",
+        "description": "Checks the database answers. Needs no token.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Alive.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "properties": { "ok": { "type": "boolean" }, "time": { "type": "string", "format": "date-time" } } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/docs": {
+      "get": {
+        "tags": ["meta"],
+        "summary": "Integration guide",
+        "description": "API.md as Markdown. Needs no token.",
+        "security": [],
+        "responses": { "200": { "description": "The guide.", "content": { "text/markdown": { "schema": { "type": "string" } } } } }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "tags": ["meta"],
+        "summary": "This description",
+        "security": [],
+        "responses": { "200": { "description": "OpenAPI 3 document.", "content": { "application/json": { "schema": { "type": "object" } } } } }
+      }
+    },
+    "/me": {
+      "get": {
+        "tags": ["meta"],
+        "summary": "The current credential",
+        "responses": {
+          "200": {
+            "description": "Who this token or session is.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "kind": { "type": "string", "enum": ["token", "session"] },
+                    "id": {},
+                    "name": { "type": "string" },
+                    "scope": { "type": "string", "enum": ["read", "write"] },
+                    "role": { "type": "string", "enum": ["admin", "member"] }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/items": {
+      "get": {
+        "tags": ["items"],
+        "summary": "List and filter items",
+        "description": "Live items only, ordered by updated_at descending.",
+        "parameters": [
+          { "$ref": "#/components/parameters/q" },
+          { "$ref": "#/components/parameters/category" },
+          { "$ref": "#/components/parameters/status" },
+          { "$ref": "#/components/parameters/forSale" },
+          { "$ref": "#/components/parameters/page" },
+          { "$ref": "#/components/parameters/perPage" }
+        ],
+        "responses": {
+          "200": { "description": "One page.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ItemPage" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "429": { "$ref": "#/components/responses/RateLimited" }
+        }
+      },
+      "post": {
+        "tags": ["items"],
+        "summary": "Register an item",
+        "description": "Needs a write token.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ItemInput" } } } },
+        "responses": {
+          "201": {
+            "description": "Created. The Location header is the new item.",
+            "headers": { "Location": { "schema": { "type": "string" } } },
+            "content": { "application/json": { "schema": { "type": "object", "properties": { "item": { "$ref": "#/components/schemas/Item" } } } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "422": { "$ref": "#/components/responses/Validation" }
+        }
+      }
+    },
+    "/items/{code}": {
+      "parameters": [{ "$ref": "#/components/parameters/code" }],
+      "get": {
+        "tags": ["items"],
+        "summary": "One item",
+        "responses": {
+          "200": { "description": "The item.", "content": { "application/json": { "schema": { "type": "object", "properties": { "item": { "$ref": "#/components/schemas/Item" } } } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "410": { "$ref": "#/components/responses/Gone" }
+        }
+      },
+      "patch": {
+        "tags": ["items"],
+        "summary": "Edit an item",
+        "description": "Needs a write token.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ItemPatch" } } } },
+        "responses": {
+          "200": { "description": "Updated item.", "content": { "application/json": { "schema": { "type": "object", "properties": { "item": { "$ref": "#/components/schemas/Item" } } } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "410": { "$ref": "#/components/responses/Gone" },
+          "422": { "$ref": "#/components/responses/Validation" }
+        }
+      },
+      "put": {
+        "tags": ["items"],
+        "summary": "Edit an item (alias of PATCH)",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ItemPatch" } } } },
+        "responses": {
+          "200": { "description": "Updated item.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": { "$ref": "#/components/responses/Validation" }
+        }
+      },
+      "delete": {
+        "tags": ["items"],
+        "summary": "Delete an item",
+        "description": "Soft delete. Needs a write token. The sticker becomes free again; the item can be restored.",
+        "responses": {
+          "200": {
+            "description": "Deleted.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "properties": { "deleted": { "type": "boolean" }, "code": { "type": "string" } } }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "410": { "$ref": "#/components/responses/Gone" }
+        }
+      }
+    },
+    "/items/{code}/status": {
+      "parameters": [{ "$ref": "#/components/parameters/code" }],
+      "post": {
+        "tags": ["items"],
+        "summary": "Change the status",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object", "required": ["status"], "properties": { "status": { "$ref": "#/components/schemas/Status" } } } } }
+        },
+        "responses": {
+          "200": { "description": "Updated item.", "content": { "application/json": { "schema": { "type": "object", "properties": { "item": { "$ref": "#/components/schemas/Item" } } } } } },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "410": { "$ref": "#/components/responses/Gone" },
+          "422": { "$ref": "#/components/responses/Validation" }
+        }
+      }
+    },
+    "/items/{code}/qty": {
+      "parameters": [{ "$ref": "#/components/parameters/code" }],
+      "post": {
+        "tags": ["items"],
+        "summary": "Set or bump the quantity",
+        "description": "Exactly one of `qty` (absolute) or `delta` (relative). The result is clamped to 0..100000.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "qty": { "type": "integer", "minimum": 0, "maximum": 100000 },
+                  "delta": { "type": "integer", "minimum": -100000, "maximum": 100000 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated item.", "content": { "application/json": { "schema": { "type": "object", "properties": { "item": { "$ref": "#/components/schemas/Item" } } } } } },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "410": { "$ref": "#/components/responses/Gone" },
+          "422": { "$ref": "#/components/responses/Validation" }
+        }
+      }
+    },
+    "/items/{code}/rebind": {
+      "parameters": [{ "$ref": "#/components/parameters/code" }],
+      "post": {
+        "tags": ["items"],
+        "summary": "Give the item a fresh sticker",
+        "description": "The old code is retired: scanning it later answers 410. Use for a damaged sticker only.",
+        "responses": {
+          "200": {
+            "description": "Rebound.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": { "item": { "$ref": "#/components/schemas/Item" }, "old_code": { "type": "string" } }
+                }
+              }
+            }
+          },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "410": { "$ref": "#/components/responses/Gone" }
+        }
+      }
+    },
+    "/items/{code}/restore": {
+      "parameters": [{ "$ref": "#/components/parameters/code" }],
+      "post": {
+        "tags": ["items"],
+        "summary": "Un-delete an item",
+        "responses": {
+          "200": { "description": "Restored item.", "content": { "application/json": { "schema": { "type": "object", "properties": { "item": { "$ref": "#/components/schemas/Item" } } } } } },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/items/{code}/photos": {
+      "parameters": [{ "$ref": "#/components/parameters/code" }],
+      "get": {
+        "tags": ["photos"],
+        "summary": "List photos",
+        "responses": {
+          "200": {
+            "description": "The item's photos.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "properties": { "photos": { "type": "array", "items": { "$ref": "#/components/schemas/Photo" } } } }
+              }
+            }
+          },
+          "410": { "$ref": "#/components/responses/Gone" }
+        }
+      },
+      "post": {
+        "tags": ["photos"],
+        "summary": "Upload photos",
+        "description": "JPEG, PNG or WebP. 8 MB each, 8 per item. Send JSON with a `photo` data URL, `photos` array of data URLs, or multipart with the field `photo` repeated.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "photo": { "type": "string", "description": "data:image/(jpeg|png|webp);base64,…" },
+                  "photos": { "type": "array", "items": { "type": "string" } }
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": { "photo": { "type": "array", "items": { "type": "string", "format": "binary" } } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Saved photos.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "photos": { "type": "array", "items": { "$ref": "#/components/schemas/Photo" } },
+                    "item": { "$ref": "#/components/schemas/Item" }
+                  }
+                }
+              }
+            }
+          },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "410": { "$ref": "#/components/responses/Gone" },
+          "413": { "description": "A photo is over 8 MB.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "422": { "$ref": "#/components/responses/Validation" }
+        }
+      }
+    },
+    "/items/{code}/photos/{photoId}": {
+      "parameters": [{ "$ref": "#/components/parameters/code" }, { "$ref": "#/components/parameters/photoId" }],
+      "get": {
+        "tags": ["photos"],
+        "summary": "Photo bytes",
+        "responses": {
+          "200": {
+            "description": "The image.",
+            "content": { "image/jpeg": { "schema": { "type": "string", "format": "binary" } }, "image/png": { "schema": { "type": "string", "format": "binary" } }, "image/webp": { "schema": { "type": "string", "format": "binary" } } }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "delete": {
+        "tags": ["photos"],
+        "summary": "Remove a photo",
+        "responses": {
+          "200": {
+            "description": "Removed.",
+            "content": { "application/json": { "schema": { "type": "object", "properties": { "deleted": { "type": "boolean" }, "id": { "type": "integer" } } } } }
+          },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
+    "/bulk": {
+      "post": {
+        "tags": ["bulk"],
+        "summary": "Apply one field set to many items",
+        "description": "Allowed fields: status, category, location, held_by, thanks_to, for_sale. Up to 500 ids. An explicit empty string clears a text field.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["ids", "fields"],
+                "properties": {
+                  "ids": { "type": "array", "maxItems": 500, "items": { "type": "integer" } },
+                  "fields": {
+                    "type": "object",
+                    "properties": {
+                      "status": { "$ref": "#/components/schemas/Status" },
+                      "category": { "type": "string", "maxLength": 100 },
+                      "location": { "type": "string", "maxLength": 200 },
+                      "held_by": { "type": "string", "maxLength": 200 },
+                      "thanks_to": { "type": "string", "maxLength": 200 },
+                      "for_sale": { "type": "boolean" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "How many rows changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": { "updated": { "type": "integer" }, "fields": { "type": "array", "items": { "type": "string" } } }
+                }
+              }
+            }
+          },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": { "$ref": "#/components/responses/Validation" }
+        }
+      }
+    },
+    "/codes": {
+      "get": {
+        "tags": ["codes"],
+        "summary": "Mint unused sticker codes",
+        "description": "Needs a write token: it spends the offline code space. Codes are valid before any item claims them.",
+        "parameters": [{ "name": "n", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 500, "default": 1 } }],
+        "responses": {
+          "200": {
+            "description": "Fresh codes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "codes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": { "code": { "type": "string" }, "code_pretty": { "type": "string" }, "sticker_url": { "type": "string", "format": "uri" } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": { "$ref": "#/components/responses/Validation" }
+        }
+      }
+    },
+    "/export.csv": {
+      "get": {
+        "tags": ["items"],
+        "summary": "The whole inventory as CSV",
+        "description": "The same 15 columns as the web export: code, name, category, model, serial, location, status, held_by, thanks_to, for_sale, qty, notes, photos, created_at, updated_at.",
+        "responses": {
+          "200": {
+            "description": "CSV, UTF-8, CRLF, quoted cells.",
+            "headers": { "Content-Disposition": { "schema": { "type": "string" } } },
+            "content": { "text/csv": { "schema": { "type": "string" } } }
+          }
+        }
+      }
+    },
+    "/tokens": {
+      "get": {
+        "tags": ["tokens"],
+        "summary": "List tokens",
+        "description": "Admin browser session only; a bearer token is refused even with scope=write.",
+        "responses": {
+          "200": {
+            "description": "Every token, newest first. Hashes are never included.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "properties": { "tokens": { "type": "array", "items": { "$ref": "#/components/schemas/Token" } } } }
+              }
+            }
+          },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "tags": ["tokens"],
+        "summary": "Create a token",
+        "description": "Admin browser session only. The plaintext is returned once and never stored.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+                  "scope": { "type": "string", "enum": ["read", "write"], "default": "read" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The new token. Copy it now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/Token" },
+                    {
+                      "type": "object",
+                      "properties": { "token": { "type": "string" }, "warning": { "type": "string" } }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": { "$ref": "#/components/responses/Validation" }
+        }
+      }
+    },
+    "/tokens/{id}": {
+      "delete": {
+        "tags": ["tokens"],
+        "summary": "Revoke a token",
+        "description": "Admin browser session only. Immediate: the next request with that token is 401.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "minimum": 1 } }],
+        "responses": {
+          "200": { "description": "The revoked row.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Token" } } } },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    }
+  }
+}

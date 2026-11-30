@@ -290,6 +290,13 @@ dl.item dd { margin: 0; white-space: pre-wrap; overflow-wrap: break-word; }
 .code-panel .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1.1rem; }
 .code-panel svg.qr { background: #fff; padding: 0.25rem; border-radius: 6px; }
 
+/* API tokens (§8.13): a created token is long, so let it wrap and pick its own line. */
+.token-created .code-panel { display: block; }
+.token-created .code { display: block; margin: 0 0 0.6rem; overflow-wrap: break-word; word-break: break-all; white-space: normal; background: var(--accent-soft); padding: 0.6rem; border-radius: var(--radius-sm); }
+.token-created .code-panel .code + button { margin-top: 0; }
+table.tokens code { font-size: 0.9rem; }
+.token-form input#token-name { max-width: 24rem; }
+
 /* sticker sheet (§8.7): fluid on screen, 4 x 49.9 x 25 mm on paper */
 .sheet {
   display: grid;
