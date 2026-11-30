@@ -265,6 +265,10 @@ table.list td:first-child a { font-weight: 600; text-decoration: none; }
 .badge.in_use { color: var(--busy); }
 .badge.broken { color: var(--bad); }
 .badge.missing { color: var(--lost); }
+/* A loan that is past its due time, and one that is still open. `.badge.bad`
+   is also the count bubble in the header link (§8.14). */
+.badge.bad { color: var(--bad); }
+.badge.busy { color: var(--busy); }
 /* List hint (§8.4): an item with no photos, or with rows whose files are gone. */
 .warn-icon { display: inline-block; margin-left: 0.3rem; vertical-align: -0.1em; }
 .warn-icon svg { width: 0.95em; height: 0.95em; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
@@ -296,6 +300,17 @@ dl.item dd { margin: 0; white-space: pre-wrap; overflow-wrap: break-word; }
 .token-created .code-panel .code + button { margin-top: 0; }
 table.tokens code { font-size: 0.9rem; }
 .token-form input#token-name { max-width: 24rem; }
+
+/* Loans (§8.14): the open loans above the lend form, the history folded below. */
+.loan-list, .loan-history { list-style: none; margin: 0 0 0.75rem; padding: 0; }
+.loan-list li, .loan-history li { padding: 0.5rem 0; border-top: 1px solid var(--line); }
+.loan-list li:first-child, .loan-history li:first-child { border-top: 0; }
+.loan-list li > * + * { margin-left: 0.5rem; }
+.loan-list li form { display: inline-block; margin: 0; }
+.loan-history { color: var(--muted); font-size: 0.9rem; }
+.lease-panel .lease-form { border: 0; padding: 0; background: none; }
+.lease-filters .primary { border-color: var(--accent); }
+table.leases td:nth-child(4), table.leases td:nth-child(5) { white-space: nowrap; }
 
 /* sticker sheet (§8.7): fluid on screen, 4 x 49.9 x 25 mm on paper */
 .sheet {

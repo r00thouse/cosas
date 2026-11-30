@@ -21,6 +21,9 @@ Only an admin can create tokens, in the **web app**, not over the API:
 3. Pick a scope:
    - **Read only** — `GET` everything. Any write is `403`.
    - **Read and write** — everything an admin can do, including deleting items.
+   - **Tablet (loans only)** — the kiosk scope: start and close loans, nothing
+     else. It cannot edit, delete or register items, and it cannot list the loan
+     book. This is what a public tablet in the space runs on (see [Loans](#loans)).
 4. Press **Create token** and copy the value. It is shown once; the server keeps
    only a prefix and a SHA-256 hash, so a database copy cannot be replayed.
 
@@ -78,6 +81,7 @@ A list answer:
       "held_by": "",
       "thanks_to": "",
       "for_sale": false,
+      "leaseable": false,
       "qty_mode": "count",
       "qty": 3,
       "notes": "",
@@ -107,6 +111,7 @@ A list answer:
 | `status` | `available`, `in_use`, `broken`, `missing`. |
 | `qty_mode` | `count` (a number of things) or `bin` (a bin, `qty` is the count inside). |
 | `for_sale` | Boolean. `true` also publishes the item in the anonymous shop window on `/`. |
+| `leaseable` | Boolean. `true` lets a signed-in person lend it and a tablet take it back (see [Loans](#loans)). |
 | `deleted` | Soft delete. Deleted items answer `410`, not `404`, and can be restored. |
 | Timestamps | ISO 8601 UTC strings, e.g. `2026-04-19T09:02:55.104Z`. |
 | Limits | `name` ≤ 200, `category` ≤ 100, `model`/`serial`/`location`/`held_by`/`thanks_to` ≤ 200, `notes` ≤ 4000, `qty` 0..100000. |
@@ -149,6 +154,10 @@ admin **browser session**; a token is always refused there.
 | `POST` | `/items/:code/qty` | Set or bump the quantity. |
 | `POST` | `/items/:code/rebind` | Give the item a fresh sticker code. |
 | `POST` | `/items/:code/restore` | Un-delete. |
+| `GET` | `/items/:code/leases` | Open loans and history for one item. |
+| `POST` | `/items/:code/leases` | Start a loan. |
+| `GET` | `/leases` | The loan book (admin session). |
+| `POST` | `/leases/:id/return` | Close a loan. |
 | `GET` | `/items/:code/photos` | List photos. |
 | `POST` | `/items/:code/photos` | Upload one or more photos. |
 | `GET` | `/items/:code/photos/:id` | Photo bytes. |
@@ -258,6 +267,61 @@ curl -s "$COSAS/items/$CODE/photos/$ID" -H "Authorization: Bearer $COSAS_TOKEN" 
 
 The photo list is also available on the item as `photo_count`.
 
+### Loans
+
+Items with `"leaseable": true` can be lent. A loan is its own row: it records who
+took the item, how many units, when it is due, and who closed it. Lending also
+drops `qty` by that amount, sets `status` to `in_use` and `held_by` to the
+borrower's name; closing the last open loan puts the units back and returns the
+item to `available`.
+
+```json
+{"borrower": "Sara", "hours": 4, "qty": 1, "notes": ""}
+```
+
+`borrower` is required (≤ 100 chars) unless the caller is an admin browser
+session, where it defaults to the signed-in name. `hours` defaults to `24` and
+must satisfy `0 < hours ≤ 8760`. `qty` defaults to `1` and must not exceed the
+units on the shelf. The answer is `201` with the loan and the updated item, and a
+`Location` header pointing at the loan:
+
+```json
+{
+  "lease": {
+    "id": 12, "item_id": 42, "code": "2h000000nf6h9ssf",
+    "code_pretty": "2H00-0000-NF6H-9SSF", "qty": 1, "borrower": "Sara",
+    "channel": "kiosk", "started_at": "2026-04-19T09:02:55.104Z",
+    "due_at": "2026-04-19T13:02:55.104Z", "returned_at": null,
+    "returned_by": null, "return_channel": null, "notes": "", "overdue": false
+  },
+  "item": {"code": "2h000000nf6h9ssf", "qty": 2, "status": "in_use"}
+}
+```
+
+The item treats `qty` as what is on the shelf. If you lend the last unit, the
+item shows `qty: 0` and the loan form on the page is replaced by a "nothing left"
+hint.
+
+| Verb | Path | Who | Does |
+| --- | --- | --- | --- |
+| `POST` | `/items/:code/leases` | `kiosk`, `write`, admin session | Start a loan. |
+| `POST` | `/leases/:id/return` | `kiosk`, `write`, admin session | Close a loan: `{"lease": {…}, "item": {…}}`. |
+| `GET` | `/items/:code/leases` | `write`, admin session | `{"open": [loan], "history": [loan]}` (50 newest). |
+| `GET` | `/leases` | admin session | `?state=open\|overdue\|closed\|all`, `q=`, `page`, `per_page`. Answers `{leases, page, per_page, total, pages, overdue}`. |
+
+A **read** token can see the loan fields on items but cannot start or close one:
+that is `403`. A `kiosk` token can only do the two write endpoints above — it is
+refused on `GET /leases`, on `GET /items/:code/leases`, and on every other write.
+
+Returning is idempotent in intent but not in effect: the second `POST` to the same
+loan answers `409` with "That loan was already closed.", so a tablet that retries
+after a timeout gets a clear answer rather than a double credit. Unknown ids are
+`404`.
+
+A loan whose `due_at` has passed keeps `"overdue": true` and stays open; nothing
+expires it automatically. In the web app overdue loans are badged, and the header
+links to `/leases` with the count.
+
 ### GET /export.csv
 
 The same 15 columns as the web export, UTF-8, CRLF, quoted cells, newest last:
@@ -284,10 +348,10 @@ code,name,category,model,serial,location,status,held_by,thanks_to,for_sale,qty,n
 | --- | --- | --- |
 | 400 | `bad_request` | The body is not a JSON object. |
 | 401 | `unauthorized` | Missing, unknown or revoked token. |
-| 403 | `forbidden` | A `read` token tried to write, or a token tried to manage tokens. |
+| 403 | `forbidden` | A `read` token tried to write, a `kiosk` token tried anything but a loan, or a token tried to manage tokens. |
 | 404 | `not_found` | No such code, item, photo or endpoint. |
 | 405 | `method_not_allowed` | The path exists but not for that verb. |
-| 409 | `conflict` | The sticker is already in use, or a restore collided. |
+| 409 | `conflict` | The sticker is already in use, a restore collided, or a loan cannot be started/closed (not lendable, no units left, already returned). |
 | 410 | `gone` | The item is deleted or the sticker was retired. |
 | 413 | `too_large` | Body over 12 MB, or a photo over 8 MB. |
 | 422 | `validation` | A field is missing, out of range or the wrong type. `fields` names it. |
@@ -338,6 +402,9 @@ Rules of thumb:
    for a full snapshot and is a single request over the whole table.
 6. Do not create a new item to change one: `PATCH` the existing code. Rebinding
    (`/rebind`) is for damaged stickers only.
+7. Loans are not quantity edits. Use `POST /items/:code/leases` and
+   `POST /leases/:id/return` so the loan book and `held_by` stay correct; a bare
+   `/qty {"delta": -1}` is an inventory adjustment, not a lend.
 
 ### Idempotency
 
@@ -346,10 +413,42 @@ There is no `Idempotency-Key` header. The safe patterns are:
 - `POST /status`, `PATCH` and `/qty` with `{"qty": n}` are naturally idempotent.
 - For `{"delta": ±1}`, a retried request applied twice will double count. If that
   matters, send the absolute `qty` you observed instead.
+- A retried `POST …/leases` creates a second loan. Give the tablet a local guard
+  (disable the button until the answer arrives) or reconcile with
+  `GET /items/:code/leases`. Closing a loan *is* safe to retry: the second call
+  answers `409` and nothing is credited twice.
 
 ---
 
-## 7. CORS
+## 7. A tablet that only lends
+
+The recommended shape for a fixed tablet in the space:
+
+1. Admin creates a **Tablet (loans only)** token and copies it into the tablet's
+   config. Never into a URL, never into a page served to visitors.
+2. The tablet is the only client that closes loans. A phone can start one; only
+   the tablet (or an admin in the web app) can mark it returned.
+3. The tablet does not log anyone in. It asks for a name and sends it as
+   `borrower`, so the loan book says who has the thing.
+
+```bash
+# lend
+curl -s -X POST "$COSAS/items/$CODE/leases" \
+  -H "Authorization: Bearer $KIOSK_TOKEN" -H "content-type: application/json" \
+  -d '{"borrower":"Sara","hours":4,"qty":1}'
+
+# take it back: the id comes from the answer above, or from a local list
+curl -s -X POST "$COSAS/leases/12/return" \
+  -H "Authorization: Bearer $KIOSK_TOKEN" -H "content-type: application/json" -d '{}'
+```
+
+A kiosk token cannot read the loan book, edit items or mint new stickers. If the
+tablet is stolen, revoking the token in `/admin/tokens` stops it at the next
+request, and an admin can close the open loans from `/leases`.
+
+---
+
+## 8. CORS
 
 The API is same-origin by default. If a browser app on another origin must call
 it, the operator sets `API_CORS_ORIGINS` (comma-separated, or `*`) in the
@@ -361,7 +460,7 @@ browser was given. Keep the list narrow, and prefer a server-side integration.
 
 ---
 
-## 8. Webhooks and limits
+## 9. Webhooks and limits
 
 There are no webhooks: poll `GET /items` (it is ordered by `updated_at`) or run a
 scheduled `GET /export.csv`. The API is intentionally small — if you need

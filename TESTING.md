@@ -219,6 +219,33 @@ bug report can just say "12.7 fails".
     **401** immediately. A member account opening `/admin/tokens` gets **403**.
     Unknown paths answer JSON: `curl -s $APP/api/v1/nope` → `{"error":…`.
 
+23. **Loans** (12.34) — as admin, open any item and tick **Can be lent** in the edit
+    form, then save. Open `/r/<code>` in a private window and log in as a member
+    (`/login?as=member` on the mock IdP): the loan panel shows the borrower field
+    already holding their name and four duration chips. Start a 4-hour loan of one
+    unit → the page says the loan started, the status badge turns **in use** and the
+    shelf count drops by one. That member has **no** return button, and
+    `curl`-posting `/lease/1/return` with their session is **403**.
+
+    As the admin open `/leases`: the loan is listed under **Open**, with the borrower,
+    the due time and a **Mark returned** button. Press it → the units are back on the
+    shelf and the item is `available` again. Try a unit count above the shelf → the
+    page says there are not enough units; try an item that is not lendable → no panel
+    at all.
+
+    For the tablet: create a **Tablet (loans only)** token and, with `KIOSK=<token>`:
+
+    ```bash
+    curl -s -X POST $APP/api/v1/items/<code>/leases -H "Authorization: Bearer $KIOSK" \
+      -H 'content-type: application/json' -d '{"borrower":"Sara","hours":2}'
+    curl -si $APP/api/v1/leases -H "Authorization: Bearer $KIOSK" | head -1   # 403
+    curl -s -X POST $APP/api/v1/leases/<id>/return -H "Authorization: Bearer $KIOSK"
+    ```
+
+    The first is `201` with `"channel":"kiosk"`, the second is **403** (a tablet cannot
+    browse the loan book), the third puts the units back. Repeating the return is
+    **409**. A `read` token on the first call is **403**.
+
 ### 4.3 Layer 3 — the production shape
 
 Only worth doing before putting the app on the real server:

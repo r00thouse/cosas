@@ -126,6 +126,8 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
       // Names repeat a lot in an inventory ("Monitor LG 24" x 12); 500 is far more
       // than a <datalist> needs and keeps the register form's HTML small (§8.5).
       names: store.distinct("name", 500),
+      // Only admins see the leases page, so only they need the overdue counter.
+      overdueLeases: session?.role === "admin" ? store.countOverdue() : 0,
       ...extra,
     };
   }
@@ -262,6 +264,7 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
         held_by: text("held_by", 200),
         thanks_to: text("thanks_to", 200),
         for_sale: form.for_sale === "1" || form.for_sale === "on" ? 1 : 0,
+        leaseable: form.leaseable === "1" || form.leaseable === "on" ? 1 : 0,
         qty_mode: QTY_MODES.includes(form.qty_mode) ? form.qty_mode : "count",
         qty: Number.isInteger(qty) && qty >= 0 && qty <= MAX_QTY ? qty : 1,
         notes: text("notes", 4000),
@@ -298,6 +301,9 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     if (f === "photo") return "action.photo_saved";
     if (f === "photo_removed") return "action.photo_removed";
     if (f === "photo_replaced") return "action.photo_replaced";
+    if (f === "leased") return "lease.started_flash";
+    if (f === "returned") return "lease.returned_flash";
+    if (f === "lease_denied") return "lease.not_allowed";
     return null;
   }
 
@@ -310,7 +316,104 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
       const disk = await filesOnDisk(cfg.photoDir);
       for (const p of photos) if (!disk.has(p.name)) missingPhotoIds.add(p.id);
     }
-    sendHtml(req, res, status, V.itemPage(c, { code, item, photos, missingPhotoIds, flash, errors, editing, confirm }));
+    const leases = item ? store.openLeasesOf(item.id) : [];
+    const leaseHistory = item ? store.leasesOf(item.id, 10) : [];
+    const leaseError = url ? LEASE_ERRORS[url.searchParams.get("lease_err") || ""] || null : null;
+    sendHtml(req, res, status, V.itemPage(c, { code, item, photos, missingPhotoIds, flash, errors, editing, confirm, leases, leaseHistory, leaseError }));
+  }
+
+  // ---------------------------------------------------------------- leases §8.14
+
+  /** Preset durations the form offers, in hours (1 h, 4 h, 1 day, 1 week). */
+  const LEASE_PRESETS = [1, 4, 24, 168];
+
+  /** The duration a lease form asked for: the custom box wins over a preset chip. */
+  function leaseHours(form) {
+    const custom = Number(String(form.hours_custom ?? "").trim() || "0");
+    if (Number.isFinite(custom) && custom > 0) return custom;
+    const preset = Number(form.hours);
+    return LEASE_PRESETS.includes(preset) ? preset : 1;
+  }
+
+  /** Store conflict codes -> the i18n key the item page shows in the lease panel. */
+  const LEASE_ERRORS = {
+    not_leaseable: "lease.err.not_leaseable",
+    no_qty: "lease.err.no_qty",
+    qty_range: "lease.err.qty_range",
+    hours_range: "lease.err.hours_range",
+    borrower_required: "lease.err.borrower_required",
+    already_returned: "lease.err.already_returned",
+    not_found: "err.not_found",
+    deleted: "scan.deleted",
+  };
+
+  /**
+   * §8.14: a signed-in person lends an item out. The borrower defaults to their own
+   * name (the phone case) but the form may name someone else, since a friend without
+   * an account can take the drill home. POST-redirect-GET, so a refresh cannot lend
+   * twice; a refusal comes back as `?lease_err=`, not a re-rendered form.
+   */
+  function postLease(req, res, session, { code: codeParam, form }) {
+    const { item } = boundOr410(codeParam);
+    const borrower = String(form.borrower ?? "").trim().slice(0, 100) || session.name;
+    const qty = Number(String(form.qty ?? "1").trim() || "1");
+    try {
+      const lease = store.startLease(item.id, {
+        qty,
+        borrower,
+        hours: leaseHours(form),
+        actor: session.sub,
+        channel: "web",
+      });
+      log("info", "lease.start", { id: lease.id, code: item.code, qty: lease.qty, hours: leaseHours(form), channel: "web", actor: session.sub });
+      redirect(res, `/r/${item.code.toLowerCase()}?flash=leased`);
+    } catch (e) {
+      if (!(e instanceof Conflict)) throw e;
+      log("info", "lease.refused", { code: item.code, reason: e.message, actor: session.sub });
+      redirect(res, `/r/${item.code.toLowerCase()}?lease_err=${encodeURIComponent(e.message)}`);
+    }
+  }
+
+  /**
+   * §8.14: mark a loan returned. Admins only in the web app — the tablet uses
+   * `POST /api/v1/leases/:id/return` with a kiosk token — because the return happens
+   * where the object physically is, and a phone should not be able to close a loan
+   * it never handed back.
+   */
+  function postLeaseReturn(req, res, session, { id, form }) {
+    const back = safeBack(req) || "/leases";
+    try {
+      const lease = store.returnLease(Number(id), { actor: session.sub, channel: "web" });
+      log("info", "lease.return", { id: lease.id, code: lease.code, qty: lease.qty, channel: "web", actor: session.sub });
+      redirect(res, `${back}${back.includes("?") ? "&" : "?"}flash=returned`);
+    } catch (e) {
+      if (!(e instanceof Conflict)) throw e;
+      log("info", "lease.return_refused", { id: Number(id), reason: e.message, actor: session.sub });
+      redirect(res, `${back}${back.includes("?") ? "&" : "?"}lease_err=${encodeURIComponent(e.message)}`);
+    }
+  }
+
+  /** §8.14: the admin leases page — open, overdue, returned or everything. */
+  function handleLeases(req, res, session, url) {
+    const rawState = url.searchParams.get("state") || "open";
+    const state = ["open", "overdue", "closed", "all"].includes(rawState) ? rawState : "open";
+    const q = (url.searchParams.get("q") || "").trim().slice(0, 100);
+    const page = Math.max(1, Math.min(100000, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1));
+    const opts = { state, q };
+    const total = store.listLeases({ ...opts, count: true });
+    const rows = store.listLeases({ ...opts, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE });
+    const c = ctxFor(req, session, {
+      leases: rows,
+      leaseState: state,
+      leaseQuery: q,
+      leaseTotal: total,
+      leasePage: page,
+      leasePages: Math.max(1, Math.ceil(total / PAGE_SIZE)),
+      overdueCount: store.countOverdue(),
+      flash: flashFor(req, url),
+      leaseError: LEASE_ERRORS[url.searchParams.get("lease_err") || ""] || null,
+    });
+    sendHtml(req, res, 200, V.leasesPage(c));
   }
 
   // ---------------------------------------------------------------- handlers
@@ -897,6 +1000,8 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     ["POST", "/r/:code/photo/:photo/replace", postPhotoReplace, "member"],
     ["POST", "/r/:code/photo/:photo/delete", postPhotoDelete, "member"],
     ["POST", "/r/:code/rebind", postRebind, "member"],
+    ["POST", "/r/:code/lease", postLease, "user"],
+    ["POST", "/lease/:id/return", postLeaseReturn, "member"],
     ["POST", "/r/:code/delete", postDelete, "member"],
     ["POST", "/r/:code/restore", postRestore, "member"],
     ["GET", "/photo/:code/:photo", (req, res, s, url, p) => handlePhoto(req, res, s, url, p), "member"],
@@ -911,6 +1016,7 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     ["GET", "/export.csv", (req, res) => handleExport(req, res), "member"],
     ["GET", "/codes", (req, res, s, url) => handleCodes(req, res, s, url), "member"],
     ["GET", "/codes/svg", (req, res, s, url) => handleCodesSvg(req, res, s, url), "member"],
+    ["GET", "/leases", (req, res, s, url) => handleLeases(req, res, s, url), "member"],
     ["GET", "/admin/tokens", (req, res, s, url) => handleTokens(req, res, s, url), "member"],
     ["POST", "/admin/tokens", postTokens, "member"],
     ["POST", "/admin/tokens/:id/revoke", postTokensRevoke, "member"],
@@ -985,7 +1091,10 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
         throw new HttpError(403, "err.csrf");
       }
     }
+    // `member` means "admin only" (§4.1: only admins write). `user` is the one
+    // exception: any signed-in person may start a loan from their phone (§8.14).
     if (route.auth === "member" && session?.role !== "admin") throw new HttpError(403, "err.forbidden");
+    if (route.auth === "user" && !session) throw new HttpError(403, "err.forbidden");
 
     const wantsJson = String(req.headers.accept || "").includes("application/json");
     // The sticker is whichever code the URL carries, so every handler that needs it

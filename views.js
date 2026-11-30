@@ -29,7 +29,7 @@ function cropTemplate(c) {
 </template>`;
 }
 
-const NAV_SECTION = { list: "home", item: "home", gone: "home", taken: "home", add: "add", register: "add", codes: "codes", tokens: "tokens" };
+const NAV_SECTION = { list: "home", item: "home", gone: "home", taken: "home", add: "add", register: "add", codes: "codes", tokens: "tokens", leases: "leases" };
 
 export function pageCtx(t, lang, session) {
   return { t, lang, session, member: Boolean(session) };
@@ -63,7 +63,7 @@ ${cropper ? raw(`<link rel="stylesheet" href="${asset("/vendor/cropper.css")}">`
   <nav class="nav-main">
     ${admin ? html`<a class="nav-add" href="/add"${current("add")}>${t("nav.add")}</a>` : raw("")}
     <a href="/"${current("home")}>${t("nav.home")}</a>
-    ${admin ? html`<a href="/codes"${current("codes")}>${t("nav.print")}</a><a href="/export.csv">${t("nav.export")}</a><a href="/admin/tokens"${current("tokens")}>${t("nav.tokens")}</a>` : raw("")}
+    ${admin ? html`<a href="/codes"${current("codes")}>${t("nav.print")}</a><a href="/export.csv">${t("nav.export")}</a><a href="/leases"${current("leases")}>${t("nav.leases")}${c.overdueLeases ? html` <span class="badge bad">${c.overdueLeases}</span>` : raw("")}</a><a href="/admin/tokens"${current("tokens")}>${t("nav.tokens")}</a>` : raw("")}
   </nav>
   <nav class="nav-account">
     ${member
@@ -238,7 +238,7 @@ export const paddedCode = (input) => {
 
 // ------------------------------------------------- public view / action sheet (§8.3)
 
-export function itemPage(c, { code, item, photos = [], missingPhotoIds = new Set(), flash, errors, editing, confirm }) {
+export function itemPage(c, { code, item, photos = [], missingPhotoIds = new Set(), flash, errors, editing, confirm, leases = [], leaseHistory = [], leaseError = null }) {
   const { t, admin } = c;
   const publicPart = html`
 <h1>${item.name || item.category || prettyCode(code)}</h1>
@@ -250,7 +250,11 @@ export function itemPage(c, { code, item, photos = [], missingPhotoIds = new Set
   ${item.qty !== 1
     ? html`<dt>${t("item.qty")}</dt><dd><span data-qty-value>${item.qty}</span></dd>`
     : raw("")}
+  ${item.leaseable ? html`<dt>${t("item.leaseable")}</dt><dd>${t("item.leaseable_yes")}</dd>` : raw("")}
 </dl>`;
+  // §8.14: the lease panel is for anyone signed in — a member's phone is the main
+  // way a loan starts — while closing a loan stays with the tablet and admins.
+  const leasePart = c.member && item.leaseable ? leasePanel(c, item, code, leases, leaseHistory, flash, leaseError) : raw("");
   let memberPart = raw("");
   if (admin) {
     memberPart = html`
@@ -297,8 +301,67 @@ ${stickerPanel(c, code)}`;
     title: item.name || prettyCode(code),
     page: "item",
     cropper: Boolean(c.admin),
-    body: html`${publicPart}${memberPart}`,
+    body: html`${publicPart}${leasePart}${memberPart}`,
   });
+}
+
+/** §8.14: start a loan (any signed-in person) and see the open ones. */
+function leasePanel(c, item, code, leases, leaseHistory, flashKey, leaseErrorKey) {
+  const { t, admin } = c;
+  const lower = code.toLowerCase();
+  const err = leaseErrorKey ? html`<p class="error">${t(leaseErrorKey)}</p>` : raw("");
+  // Admins already see the flash in their panel below; showing it here too would
+  // print the same sentence twice on their screen.
+  const flash = flashKey && !admin ? html`<p class="hint">${t(flashKey)}</p>` : raw("");
+  const open = leases.length
+    ? html`<h3>${t("lease.held")}</h3>
+<ul class="loan-list">
+${leases.map(
+  (l) => html`<li>
+  <span class="badge ${Date.parse(l.due_at) < Date.now() ? "bad" : "busy"}">${t("leases.col_due")} ${fmtDate(c.lang, l.due_at)}</span>
+  <span>${t("lease.held_to", { borrower: l.borrower, when: fmtDate(c.lang, l.due_at) })}${l.qty > 1 ? html` · ${l.qty}` : raw("")}</span>
+  ${admin
+    ? html`<form method="post" action="/lease/${l.id}/return">${csrfField(c)}<button type="submit">${t("leases.return")}</button></form>`
+    : raw("")}
+</li>`,
+)}
+</ul>`
+    : raw("");
+  const history = leaseHistory.length
+    ? html`<details><summary>${t("lease.history")}</summary>
+<ul class="loan-history">
+${leaseHistory.map(
+  (l) => html`<li>${l.borrower} · ${fmtDate(c.lang, l.started_at)} → ${l.returned_at ? fmtDate(c.lang, l.returned_at) : t("leases.filter_open")}</li>`,
+)}
+</ul></details>`
+    : raw("");
+  const canLend = item.qty > 0;
+  const form = canLend
+    ? html`<form class="panel lease-form" method="post" action="/r/${lower}/lease">
+${csrfField(c)}
+<h2>${t("lease.start")}</h2>
+${err}
+${flash}
+<label for="lease-borrower">${t("lease.borrower")}</label>
+<input id="lease-borrower" name="borrower" maxlength="100" value="${c.session.name}" placeholder="${t("lease.borrower_hint")}">
+<fieldset><legend>${t("lease.duration")}</legend>
+  <label class="radio"><input type="radio" name="hours" value="1" checked> ${t("lease.hours_1")}</label>
+  <label class="radio"><input type="radio" name="hours" value="4"> ${t("lease.hours_4")}</label>
+  <label class="radio"><input type="radio" name="hours" value="24"> ${t("lease.hours_24")}</label>
+  <label class="radio"><input type="radio" name="hours" value="168"> ${t("lease.hours_168")}</label>
+  <label class="radio"><input type="number" name="hours_custom" min="1" max="8760" inputmode="numeric" aria-label="${t("lease.hours_custom")}" placeholder="${t("lease.hours_custom")}"></label>
+</fieldset>
+${item.qty > 1
+  ? html`<label for="lease-qty">${t("lease.qty")}</label><input id="lease-qty" name="qty" type="number" inputmode="numeric" min="1" max="${item.qty}" value="1">`
+  : html`<input type="hidden" name="qty" value="1">`}
+<div class="form-submit"><button class="primary" type="submit">${t("lease.submit")}</button></div>
+</form>`
+    : html`<p class="hint">${t("lease.err.no_qty")}</p>`;
+  return html`<section class="panel lease-panel">
+${open}
+${form}
+${history}
+</section>`;
 }
 
 function statusButtons(c, item) {
@@ -451,6 +514,7 @@ ${cropTemplate(c)}`
 <label for="thanks_to">${t("item.thanks_to")}</label>
 <input id="thanks_to" name="thanks_to" maxlength="200" value="${v.thanks_to || ""}" placeholder="${t("form.thanks_to_placeholder")}">
 <label class="check"><input type="checkbox" name="for_sale" value="1"${v.for_sale ? raw(" checked") : raw("")}> ${t("item.for_sale")}</label>
+<label class="check"><input type="checkbox" name="leaseable" value="1"${v.leaseable ? raw(" checked") : raw("")}> ${t("item.leaseable")}</label>
 <label for="qty">${t("item.qty")}${err("qty")}</label>
 <input id="qty" name="qty" type="number" inputmode="numeric" min="0" max="100000" value="${v.qty ?? 1}">
 <fieldset>
@@ -607,8 +671,7 @@ ${stickerLines(s.code)[1]}</div>
 }
 
 /** API token management (§8.13): create, see the list, revoke. Admins only. */
-export function tokensPage(c) {
-  const { t, admin, tokenList = [], createdToken, createdRow, tokenError, revokedId } = c;
+export function tokensPage(c) {  const { t, admin, tokenList = [], createdToken, createdRow, tokenError, revokedId } = c;
   const api = "/api/v1";
   const created = createdToken
     ? html`<section class="panel token-created">
@@ -628,7 +691,7 @@ export function tokensPage(c) {
     return html`<tr>
   <td data-label="${t("tokens.col_name")}">${row.name}${dead ? html`<div class="hint">${t("tokens.revoked_at", { when: fmtDate(c.lang, row.revoked_at) })}</div>` : raw("")}</td>
   <td data-label="${t("tokens.col_prefix")}"><code>${row.prefix}…</code></td>
-  <td data-label="${t("tokens.col_scope")}"><span class="badge">${t(row.scope === "write" ? "tokens.scope_write" : "tokens.scope_read")}</span></td>
+  <td data-label="${t("tokens.col_scope")}"><span class="badge">${t(`tokens.scope_${row.scope}`)}</span></td>
   <td data-label="${t("tokens.col_created")}">${fmtDate(c.lang, row.created_at)}</td>
   <td data-label="${t("tokens.col_used")}">${row.last_used_at ? fmtDate(c.lang, row.last_used_at) : t("tokens.never_used")}</td>
   <td>${dead
@@ -647,7 +710,9 @@ ${tokenError ? html`<p class="error">${t(tokenError)}</p>` : raw("")}
 <fieldset><legend>${t("tokens.scope")}</legend>
   <label class="radio"><input type="radio" name="scope" value="read"${(c.scope || "read") === "read" ? raw(" checked") : raw("")}> ${t("tokens.scope_read")}</label>
   <label class="radio"><input type="radio" name="scope" value="write"${c.scope === "write" ? raw(" checked") : raw("")}> ${t("tokens.scope_write")}</label>
+  <label class="radio"><input type="radio" name="scope" value="kiosk"${c.scope === "kiosk" ? raw(" checked") : raw("")}> ${t("tokens.scope_kiosk")}</label>
 </fieldset>
+<p class="hint">${t("tokens.scope_kiosk_hint")}</p>
 <div class="form-submit"><button class="primary" type="submit">${t("tokens.create_submit")}</button></div>
 </form>`
     : html`<p class="readonly">${t("tokens.readonly")}</p>`;
@@ -673,6 +738,84 @@ ${form}
 <h2>${t("tokens.list")}</h2>
 ${list}`,
   });
+}
+
+/** §8.14: the admin loans page — what is out, what is late, what came back. */
+export function leasesPage(c) {
+  const { t, admin } = c;
+  const state = c.leaseState || "open";
+  const q = c.leaseQuery || "";
+  const rows = c.leases || [];
+  const overdue = c.overdueCount || 0;
+  const link = (want) => {
+    const u = new URLSearchParams();
+    if (want !== "open") u.set("state", want);
+    if (q) u.set("q", q);
+    const s = u.toString();
+    return s ? `/leases?${s}` : "/leases";
+  };
+  const tab = (want, label) =>
+    html`<a class="button${state === want ? " primary" : ""}" href="${link(want)}"${state === want ? raw(' aria-current="page"') : raw("")}>${label}</a>`;
+  const pageLink = (p) => {
+    const u = new URLSearchParams();
+    if (state !== "open") u.set("state", state);
+    if (q) u.set("q", q);
+    if (p > 1) u.set("page", String(p));
+    const s = u.toString();
+    return s ? `/leases?${s}` : "/leases";
+  };
+  const now = Date.now();
+  const channel = (ch) => t(`leases.channel_${ch === "web" || ch === "kiosk" ? ch : "api"}`);
+  const table = rows.length
+    ? html`<table class="list leases">
+<thead><tr>
+  <th>${t("leases.col_item")}</th><th>${t("leases.col_borrower")}</th><th>${t("leases.col_qty")}</th>
+  <th>${t("leases.col_started")}</th><th>${t("leases.col_due")}</th><th>${t("leases.col_returned")}</th><th>${t("leases.col_channel")}</th><th></th>
+</tr></thead>
+<tbody>${rows.map((l) => {
+  const late = !l.returned_at && Date.parse(l.due_at) < now;
+  return html`<tr>
+  <td data-label="${t("leases.col_item")}"><a href="/r/${String(l.code).toLowerCase()}">${l.item_name || prettyCode(l.code)}</a></td>
+  <td data-label="${t("leases.col_borrower")}">${l.borrower}</td>
+  <td data-label="${t("leases.col_qty")}">${l.qty}</td>
+  <td data-label="${t("leases.col_started")}">${fmtDate(c.lang, l.started_at)}</td>
+  <td data-label="${t("leases.col_due")}"><span class="badge ${late ? "bad" : l.returned_at ? "available" : "busy"}">${late ? t("leases.overdue") : fmtDate(c.lang, l.due_at)}</span></td>
+  <td data-label="${t("leases.col_returned")}">${l.returned_at ? fmtDate(c.lang, l.returned_at) : raw("")}</td>
+  <td data-label="${t("leases.col_channel")}">${channel(l.channel)}</td>
+  <td>${l.returned_at
+    ? raw("")
+    : html`<form method="post" action="/lease/${l.id}/return">${csrfField(c)}<button type="submit">${t("leases.return")}</button></form>`}</td>
+</tr>`;
+})}</tbody>
+</table>`
+    : html`<p class="hint">${t("leases.empty")}</p>`;
+  const pager = c.leasePages > 1
+    ? html`<div class="pager">
+  ${c.leasePage > 1 ? html`<a class="button" href="${pageLink(c.leasePage - 1)}">${t("list.prev")}</a>` : raw("")}
+  <span>${t("leases.pager", { page: c.leasePage, pages: c.leasePages })}</span>
+  ${c.leasePage < c.leasePages ? html`<a class="button" href="${pageLink(c.leasePage + 1)}">${t("list.next")}</a>` : raw("")}
+</div>`
+    : raw("");
+  const body = html`<h1>${t("leases.title")}${overdue ? html` <span class="badge bad">${t("leases.overdue_count", { count: overdue })}</span>` : raw("")}</h1>
+<p class="hint">${t("leases.intro")}</p>
+${c.leaseError ? html`<p class="error">${t(c.leaseError)}</p>` : raw("")}
+${c.flash ? html`<p class="notice">${t(c.flash)}</p>` : raw("")}
+<div class="actions lease-filters">
+  ${tab("open", t("leases.filter_open"))}
+  ${tab("overdue", t("leases.filter_overdue"))}
+  ${tab("closed", t("leases.filter_closed"))}
+  ${tab("all", t("leases.filter_all"))}
+</div>
+<form class="filters" method="get" action="/leases">
+  ${state !== "open" ? html`<input type="hidden" name="state" value="${state}">` : raw("")}
+  <div><label for="lease-q">${t("leases.search")}</label>
+    <input id="lease-q" name="q" type="search" value="${q}"></div>
+  <button class="primary" type="submit">${t("leases.search")}</button>
+  ${q ? html`<a class="button" href="${link(state)}">${t("list.clean")}</a>` : raw("")}
+</form>
+${table}
+${pager}`;
+  return layout(c, { title: t("leases.title"), page: "leases", body });
 }
 
 /** The same sheet as one standalone SVG (§7.5), server-rendered from the matrices. */

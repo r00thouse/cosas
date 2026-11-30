@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openDb } from "../../db/index.js";import { TOKEN_LABEL, PREFIX_LEN, SCOPES, hashToken, newToken, bearerOf, createTokens } from "../../tokens.js";
+import { openDb } from "../../db/index.js";
+import { TOKEN_LABEL, PREFIX_LEN, SCOPES, hashToken, newToken, bearerOf, createTokens } from "../../tokens.js";
 
 function freshDb() {
   const dir = mkdtempSync(join(tmpdir(), "cosas-tokens-"));
@@ -102,14 +103,19 @@ test("revoking is immediate, idempotent and keeps the row", () => {
   }
 });
 
-test("only read and write are valid scopes, and the table enforces it", () => {
-  assert.deepEqual(SCOPES, ["read", "write"]);
+test("only read, write and kiosk are valid scopes, and the table enforces it", () => {
+  assert.deepEqual(SCOPES, ["read", "write", "kiosk"]);
   const { db, done } = freshDb();
   try {
     assert.throws(
       () => db.prepare("INSERT INTO api_tokens (name, prefix, hash, scope, created_by, created_at) VALUES ('x','p','h','admin','a','2026-01-01T00:00:00.000Z')").run(),
       /CHECK constraint failed/,
     );
+    db.prepare("INSERT INTO api_tokens (name, prefix, hash, scope, created_by, created_at) VALUES ('k','kp','kh','kiosk','a','2026-01-01T00:00:00.000Z')").run();
+    const tokens = createTokens(db);
+    const kiosk = tokens.list().find((t) => t.scope === "kiosk");
+    assert.equal(kiosk.scope, "kiosk", "the tablet scope is stored as given");
+    assert.equal("role" in kiosk, false, "the row shape stays a database row");
   } finally {
     done();
   }

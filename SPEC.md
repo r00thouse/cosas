@@ -74,6 +74,7 @@ library (see §5.3 for the ~40-line replacement).
 |---|---|
 | Anonymous (no session) | Open `/r/<code>`. If bound: see the **public** item view (§8.3). If unbound: see a "log in to claim" screen. |
 | Member (logged in) | Everything. Today a member *is* an admin. |
+| Member whose role is `member` (reader) | Reads everything. Writes return 403 with one exception: starting a loan from their own phone (§8.14) — lending is not editing. |
 | Kanidm user not in the app's group | Cannot log in at all (Kanidm refuses the authorization; the app surfaces `auth.denied`). |
 | Group member without `roles` claim | Logs in as `admin` (v1 default, §5.3 step 6), whether or not the token carries a `groups` claim. |
 | Member of the app group but not of `OIDC_ADMIN_GROUP` | Logs in as `member`: reads everything, every write returns 403. Only when `OIDC_ADMIN_GROUP` is set. |
@@ -440,6 +441,38 @@ CREATE TABLE api_tokens (
 The plaintext is never stored, so there is nothing to decrypt and a stolen database
 yields no working credential (§8.13).
 
+`007_leases.js` adds the lending column and the loan table (§8.14). A loan is a row
+so the history outlives edits, and `items.qty` keeps meaning "units on the shelf":
+
+```sql
+ALTER TABLE items ADD COLUMN leaseable INTEGER NOT NULL DEFAULT 0
+  CHECK (leaseable IN (0,1));
+
+CREATE TABLE leases (
+  id           INTEGER PRIMARY KEY,
+  item_id      INTEGER NOT NULL REFERENCES items(id),
+  code         TEXT    NOT NULL,           -- the sticker at the time of the loan
+  qty          INTEGER NOT NULL DEFAULT 1 CHECK (qty > 0),
+  borrower     TEXT    NOT NULL,           -- what the borrower typed, or the session name
+  actor        TEXT    NOT NULL,           -- who recorded it: session.sub or token:<id>
+  channel      TEXT    NOT NULL CHECK (channel IN ('web','kiosk','api')),
+  token_id     INTEGER REFERENCES api_tokens(id),  -- the tablet token, when there is one
+  started_at   TEXT    NOT NULL,
+  due_at       TEXT    NOT NULL,
+  returned_at  TEXT,
+  returned_by  TEXT,
+  return_channel TEXT CHECK (return_channel IN ('web','kiosk','api')),
+  notes        TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX idx_leases_open ON leases(item_id) WHERE returned_at IS NULL;
+CREATE INDEX idx_leases_started ON leases(started_at DESC, id DESC);
+```
+
+`leaseable` is part of `store.EDITABLE`, so it travels through the register form,
+the edit form, `bulkUpdate`'s sibling fields and the API like any other column.
+`008_kiosk_scope.js` rebuilds `api_tokens` only to widen its `scope` CHECK to
+`('read','write','kiosk')`; SQLite cannot alter a constraint in place.
+
 `003_photo.js` added a single `items.photo` column (§8.8); `004_item_photos.js`
 replaces it with the `item_photos` table — it creates the table, copies every existing
 file name into it, and drops the column, so an upgraded database keeps its images and
@@ -703,6 +736,9 @@ a redirect. All HTML responses are `text/html; charset=utf-8`.
 | 22b | `GET /photo/:code/:photo` | member | The bytes of one photo with its real `Content-Type`, `cache-control: private, max-age=300`. 404 when that photo does not exist. |
 | 23 | `GET /manifest.webmanifest` | anon | The PWA manifest (§8.10), `application/manifest+json`, `cache-control: no-cache`. |
 | 24 | `GET /sw.js` | anon | The service worker (§8.10) at the origin root so its scope is `/`, `text/javascript; charset=utf-8`, `cache-control: no-cache`. |
+| 25 | `POST /r/:code/lease` | **user** | Start a loan (§8.14). `borrower` (defaults to the session name), `hours` from a preset radio or `hours_custom`, `qty`. 302 `?flash=leased` or `?lease_err=<reason>`. `user` is the one route where a non-admin role may write: lending is not editing. |
+| 26 | `POST /lease/:id/return` | member | Close a loan (§8.14): sets `returned_at`/`returned_by`/`return_channel`, puts the units back. 302 back with `?flash=returned` or `?lease_err=<reason>`. Near-admin-only: the tablet uses the API with a `kiosk` token. |
+| 27 | `GET /leases` | member | The loan book (§8.14): `state` ∈ open (default) / overdue / closed / all, `q` over borrower, sticker and item name, 50 per page. Filter tabs, a return button per open row, and an overdue count in the header link. |
 
 There is **no** `/i/<code>` (decision Q30: one path). `/api` is the JSON API
 (§8.12) and its own tree below `/api/v1`; `/admin` holds the admin-only pages
@@ -1150,6 +1186,8 @@ sends its own; JSON needs no CSP). `matchRoute` is untouched.
 - A token is looked up by its 8-char prefix, then its sha256 is compared with
   `timingSafeEqual`; a revoked row is a `401` immediately.
 - `scope=read` → `GET` only. `scope=write` → everything an admin can do.
+  `scope=kiosk` → only start and close loans (§8.14); it cannot read the loan book,
+  edit items or mint codes.
 - An admin **browser session** also works on the API (same cookie, `scope=write`),
   which is how `/api/v1/tokens` is reachable: token management needs
   `kind === "session" && role === "admin"`. A bearer token is always `403` there,
@@ -1166,10 +1204,11 @@ silently anonymous. Everything else needs one.
 in JSON (the column is `0|1`). Codes are case-insensitive on input.
 
 **Endpoints.** `GET|POST /items`, `GET|PATCH|PUT|DELETE /items/:code`,
-`POST /items/:code/{status,qty,rebind,restore}`,
-`GET|POST /items/:code/photos`, `GET|DELETE /items/:code/photos/:id`,
-`POST /bulk`, `GET /codes?n=`, `GET /export.csv`, `GET /me`,
-`GET|POST /tokens`, `DELETE /tokens/:id`, `GET /health`.
+`POST /items/:code/{status,qty,rebind,restore,leases}`,
+`GET /items/:code/leases`, `GET|POST /items/:code/photos`,
+`GET|DELETE /items/:code/photos/:id`, `GET /leases`,
+`POST /leases/:id/return`, `POST /bulk`, `GET /codes?n=`, `GET /export.csv`,
+`GET /me`, `GET|POST /tokens`, `DELETE /tokens/:id`, `GET /health`.
 
 - `POST /items` takes the same fields as the register form. `code` is optional: omit
   it and the server mints one with `freshCode`; send one to claim a printed sticker
@@ -1183,6 +1222,10 @@ in JSON (the column is `0|1`). Codes are case-insensitive on input.
   answers `{item, old_code}`; the old code then answers `410`.
 - `POST /bulk` mirrors §8.4a: `{ids, fields}` with `status, category, location,
   held_by, thanks_to, for_sale`, at most 500 ids.
+- Loans are the four endpoints of §8.14: `POST /items/:code/leases` (`kiosk`,
+  `write` or an admin session), `POST /leases/:id/return` (same three),
+  `GET /items/:code/leases` and `GET /leases` (admin session only). The loan JSON
+  carries `overdue`, computed on read — no stored state.
 - `GET /codes?n=` mints codes with `freshCode` (1..500); it needs `scope=write`
   because it spends the HMAC code space.
 - Photos: `POST` as JSON `{photo: dataURL}` / `{photos: [dataURL]}`, or multipart
@@ -1198,8 +1241,9 @@ operation that accepts a deleted item.
 **Errors.** Always `{"error": {"code", "message", "fields"?}}` with
 `code ∈ {bad_request, unauthorized, forbidden, not_found, method_not_allowed,
 conflict, gone, too_large, validation, rate_limited, internal}`. `422` carries a
-per-field map. `409` covers a taken sticker and a restore collision. `413` is a body
-over 12 MB or a photo over 8 MB.
+per-field map. `409` covers a taken sticker, a restore collision, a loan on a
+non-lendable item, a request for more units than the shelf holds, and a return of a
+loan that is already closed. `413` is a body over 12 MB or a photo over 8 MB.
 
 **Rate limit.** 240 requests per minute per token (per IP when no/invalid token),
 `429` + `Retry-After`. Separate from the page limiters of §5.4.
@@ -1226,10 +1270,11 @@ itself only exposes the same three operations to an admin *session* (§8.12).
 
 - `GET /admin/tokens` — the page: a create form (name, scope radios) and a table
   (name, prefix, scope, created, last used, revoke). Members get `403`.
-- `POST /admin/tokens` — `name` (≤100, required) and `scope` (`read` default or
-  `write`). The plaintext is shown **once**, on the `201` render itself, with a copy
-  button and a ready-to-paste `curl` line; there is no redirect, so the secret never
-  lands in a URL, a `Referer` or the browser history. Only `prefix` (13 chars),
+- `POST /admin/tokens` — `name` (≤100, required) and `scope` (`read` default,
+  `write`, or `kiosk` — the tablet scope of §8.14). The plaintext is shown
+  **once**, on the `201` render itself, with a copy button and a ready-to-paste
+  `curl` line; there is no redirect, so the secret never lands in a URL, a
+  `Referer` or the browser history. Only `prefix` (13 chars),
   `hash` (sha256 hex) and metadata are stored: a database copy leaks nothing usable.
 - `POST /admin/tokens/:id/revoke` — sets `revoked_at`; the next request with that
   token is `401`. Idempotent. Redirects to `/admin/tokens?revoked=<id>`.
@@ -1237,9 +1282,71 @@ itself only exposes the same three operations to an admin *session* (§8.12).
   is visible as such.
 
 Schema: `api_tokens(id, name, prefix UNIQUE, hash, scope CHECK IN
-('read','write') DEFAULT 'read', created_by, created_at, last_used_at, revoked_at)`
-(migration `006_api_tokens.js`). No plaintext, no token→item relation: a token acts
-as the admin who created it (`created_by`).
+('read','write','kiosk') DEFAULT 'read', created_by, created_at, last_used_at,
+revoked_at)` (migration `006_api_tokens.js`, the CHECK widened by
+`008_kiosk_scope.js` — SQLite cannot alter a constraint, so that migration rebuilds
+the table). No plaintext, no token→item relation: a token acts as the admin who
+created it (`created_by`).
+
+### 8.14 Loans (`/leases`, `/r/:code/lease`)
+
+Items can be lent, if an admin marks them `leaseable` (§6.2). A loan is its own
+row, so the history survives edits, and it is the only thing that may change
+`qty` outside the shelf-count rules.
+
+**Who may do what.**
+
+| Action | Who |
+|---|---|
+| Mark an item lendable | admin, in the edit/register form (`leaseable` checkbox) or the API (`leaseable: true`) |
+| Start a loan | any signed-in person on their phone, from the item page; a `kiosk` or `write` token over the API; an admin session |
+| Close a loan | a `kiosk` token (the tablet), a `write` token, or an admin in the web app. **Not** a member's phone — the return happens at the space, not remotely |
+| Read the loan book | admin, at `/leases`; over the API only with an admin **session** |
+
+`member` in the route table means "admin only" (§4.1); the one exception is
+`POST /r/:code/lease`, whose route auth is `user`: any signed-in role, nothing
+anonymous.
+
+**Web routes.**
+
+- `POST /r/:code/lease` — `borrower` (defaults to the session name, ≤100),
+  `hours` from one of the preset radios (1, 4, 24, 168) or the `hours_custom`
+  field, `qty` (default 1, at most what is on the shelf). Redirects to
+  `?flash=leased`, or back to the item page with `?lease_err=<reason>`.
+- `POST /lease/:id/return` — admin only on the web. Redirects to `Referer` (or
+  `/leases`) with `?flash=returned` or `?lease_err=<reason>`.
+- `GET /leases` — the loan book: filter tabs `open` (default) / `overdue` /
+  `closed` / `all`, a `q` search over borrower, sticker and item name, 50 per
+  page, newest first. Each row shows the item, borrower, qty, when it started, the
+  due time (badged `bad` when late), when it came back, the channel and a return
+  button. The header link carries a count badge of overdue loans for admins.
+
+**The item page** shows the loan panel to any signed-in person when the item is
+`leaseable`: the open loans, the duration presets, a borrower field pre-filled
+with the signed-in name, and a qty field when more than one unit exists. A member
+sees the loans but no return button; an admin sees the return buttons there and in
+`/leases`. When the shelf count is 0 the form is replaced by a "nothing left"
+hint. The <details> block lists the last ten closed loans.
+
+**Side effects, all inside one transaction** (`store.startLease` /
+`store.returnLease`):
+
+- start: `leases` row inserted; `items.qty -= n`; `status = 'in_use'`;
+  `held_by = borrower`; audit action `lease`.
+- return: `returned_at`, `returned_by`, `return_channel` written; `items.qty += n`
+  (clamped to 100000); if no loan is still open, `status` goes back to
+  `available` **only if it was `in_use`** (a manual `broken` is left alone) and
+  `held_by` is cleared **only if it still equals that borrower** (another borrower
+  may be next in line). Audit action `lease_return`.
+- There is no scheduler and no expiry: an overdue loan keeps `returned_at` null,
+  is badged, and is counted in `overdue`. Closing it late is a normal return.
+- `qty` is what is on the shelf, so a fully lent item shows `0` and the list page
+  says `0` — a lease is not an inventory adjustment (`/qty` is).
+
+Refusal reasons (web `lease_err`, API `409` unless noted): `not_leaseable`,
+`no_qty` (asked for more than is on the shelf), `already_returned`, plus the
+shared `qty_range`/`hours_range`/`borrower_required` (`422` over the API) and
+`not_found` (`404`), `deleted` (`410`).
 
 ---
 
@@ -1267,7 +1374,7 @@ this list — extend the list first, in the spec, if a page needs a new string):
 ```
 app.title, app.subtitle
 nav.home, nav.print, nav.login, nav.logout, nav.ui_lang, nav.export, nav.add,
-nav.tokens
+nav.tokens, nav.leases
 auth.login_cta, auth.must_login, auth.must_login_detail, auth.denied,
 auth.callback_error
 scan.public_title, scan.not_found, scan.not_found_detail, scan.revoked,
@@ -1277,7 +1384,7 @@ add.camera_denied, add.unsupported, add.scanning, add.not_ours, add.manual,
 add.continue, add.https_hint
 item.name, item.category, item.model, item.serial, item.location, item.status,
 item.held_by, item.thanks_to, item.for_sale, item.for_sale_yes, item.qty, item.notes,
-item.created, item.updated, item.photo
+item.created, item.updated, item.photo, item.leaseable, item.leaseable_yes
 photo.none, photo.add, photo.add_more, photo.delete, photo.missing, photo.replace,
 photo.upload, photo.hint
 crop.rotate, crop.whole, crop.apply, crop.cancel
@@ -1308,7 +1415,19 @@ tokens.scope_write, tokens.create_submit, tokens.created, tokens.created_hint,
 tokens.copy, tokens.copied, tokens.list, tokens.empty, tokens.col_name,
 tokens.col_prefix, tokens.col_scope, tokens.col_created, tokens.col_used,
 tokens.never_used, tokens.revoked_at, tokens.revoke, tokens.revoked_flash,
-tokens.readonly
+tokens.readonly, tokens.scope_kiosk, tokens.scope_kiosk_hint
+leases.title, leases.intro, leases.filter_open, leases.filter_overdue,
+leases.filter_closed, leases.filter_all, leases.search, leases.empty,
+leases.overdue_count, leases.col_item, leases.col_borrower, leases.col_qty,
+leases.col_started, leases.col_due, leases.col_returned, leases.col_channel,
+leases.overdue, leases.channel_web, leases.channel_kiosk, leases.channel_api,
+leases.return, leases.pager
+lease.start, lease.borrower, lease.borrower_hint, lease.duration, lease.hours_1,
+lease.hours_4, lease.hours_24, lease.hours_168, lease.hours_custom, lease.qty,
+lease.submit, lease.started_flash, lease.returned_flash, lease.not_allowed,
+lease.not_leaseable, lease.held, lease.held_to, lease.history, lease.returned_to,
+lease.err.not_leaseable, lease.err.no_qty, lease.err.qty_range,
+lease.err.hours_range, lease.err.borrower_required, lease.err.already_returned
 
 footer.made_by
 ```
@@ -1393,6 +1512,9 @@ and the request id.
 /codes                    print sheet (?n=)
 /codes/svg                SVG download of the sheet
 /export.csv               CSV export
+/leases                   admin loan book (?state=open|overdue|closed|all, q)
+/r/:code/lease            POST, start a loan (any signed-in person, §8.14)
+/lease/:id/return         POST, close a loan (admin on the web, tablet over the API)
 /photo/:code/:id          one photo's bytes (member)
 /manifest.webmanifest     PWA manifest
 /sw.js                    service worker (root scope)
@@ -1767,6 +1889,23 @@ Environment: `./dev.sh` (starts the app with `node --watch` and the mock IdP on
     parses as JSON (both also work in the container image). No token → `401` with
     `WWW-Authenticate`. Revoke the token in the page → the same `curl` is **401** at
     once. A member's session on `/admin/tokens` is **403**.
+34. **Loans (§8.14)**: as an admin open an item, tick **Can be lent** in the edit
+    form and save. As a *member* (mock IdP `/login?as=member`) open `/r/<code>`: the
+    loan panel is there with the four duration presets and a borrower field holding
+    their name. Start a 4-hour loan of one unit → the page says the loan started, the
+    status badge shows **in use**, the shelf count dropped by one, and the member has
+    **no** return button. As the admin open `/leases` → the loan is listed under
+    **Open**; press **Mark returned** → the item is back to its old count and
+    `available`. Try a non-lendable item: no panel, and posting the form by hand
+    answers `?lease_err=not_leaseable`; ask for more units than exist →
+    `?lease_err=no_qty`. Create a **Tablet (loans only)** token at `/admin/tokens`;
+    `curl -s $APP/api/v1/items/<code>/leases -H "Authorization: Bearer <kiosk>"
+    -d '{"borrower":"Sara","hours":2}'` answers `201` with `"channel":"kiosk"`, and
+    the same token gets **403** on `GET /leases`, on `PATCH /items/<code>` and on
+    `/tokens`. Close the loan with `POST /api/v1/leases/<id>/return` → the units are
+    back; repeating it answers **409**. A read token cannot start or close a loan
+    (**403**). The header's **Loans** link shows a count badge when a loan is past its
+    due time.
 
 ---
 
@@ -1804,6 +1943,11 @@ app bootable.
 9b. The API (§8.12/§8.13): `db/migrations/006_api_tokens.js`, `tokens.js`,
    `api.js`, the `/api/v1` interception in `createApp`, the admin token page, then
    `API.md` + `openapi.json` (which the API serves, so they ship in the image).
+9c. Loans (§8.14): `007_leases.js` (the column + the table), `store.js`
+   (`startLease`/`returnLease`/`listLeases`/`openLeasesOf`/`countOverdue`), the
+   `leaseable` checkbox, the item-page loan panel, `/leases`, then `008_kiosk_scope.js`
+   and the `kiosk` branches in `canLease`/`leaseRoutes`. Do the web flow before the
+   tablet one so the tablet has something to call.
 10. Walk §12 top to bottom and fix what fails. Do not "improve" anything outside
     the spec; if something is genuinely missing, add it here as a dated v1.1 item
     first.
@@ -1830,7 +1974,13 @@ app bootable.
 | Q25 | Friendly domain only; text fallback under QR | no second vhost |
 | Q31 | Codes carry 50 random bits; no sequence, no counter, sheets are not reproducible | a printed `2J00-0002` told the world the sheet size and the order; randomness costs nothing and removes the counter to keep in sync |
 | Q32 | 50 × 25 mm stickers, 4 × 11 = 44 per A4; print CSS shows nothing but stickers | 21-up wasted half a page per hundred; Ctrl+P is the only print path the operator wants |
-| Q36 | The API is a separate module, mounted at `/api/v1` before the page pipeline; tokens are `cosas_` + 32 random bytes, stored as prefix + sha256, scoped `read`/`write`, created only by an admin session | the web app's CSRF/session/cookie rules make no sense for a program calling with `curl`, so the API gets its own auth and its own JSON errors instead of bending the page pipeline. Hashing with a prefix keeps lookup O(1) without a secret-key dependency, and refusing token-of-token creation means a leaked integration cannot escalate |
+| Q36 | The API is a separate module, mounted at `/api/v1` before the page pipeline; tokens are `cosas_` + 32 random bytes, stored as prefix + sha256, scoped `read`/`write`/`kiosk`, created only by an admin session | the web app's CSRF/session/cookie rules make no sense for a program calling with `curl`, so the API gets its own auth and its own JSON errors instead of bending the page pipeline. Hashing with a prefix keeps lookup O(1) without a secret-key dependency, and refusing token-of-token creation means a leaked integration cannot escalate |
 | Q37 | Token management is a page (`/admin/tokens`) and, for the same admin session, part of the API | the page is where a human copies the secret safely (shown once, no redirect); exposing the three calls to a session lets an agent set up integrations without a browser |
 | Q38 | `API.md` and `openapi.json` live at the repo root and are served by reading them at request time | docs cannot drift from a stale build, and an agent can fetch the contract from the running instance; the Dockerfile copies both explicitly because `.dockerignore` drops `*.md` |
+| Q39 | `leaseable` is a column on `items`, and a loan is its own `leases` table | the flag is item data an admin edits in the normal form; the loan needs a borrower, a due time and a return, which no `qty` or `held_by` column can remember. Keeping the history means `/leases` and the item page can answer "who had it last" without a second audit table |
+| Q40 | Lending sets `status = in_use` and mirrors `held_by`, instead of adding a `on_loan` status | `in_use` already means "not on the shelf"; a fifth status would fork every filter, badge and export for no extra meaning, and the loan row is the real record |
+| Q41 | `qty` is what is on the shelf, so a loan decrements it | `qty` is the number printed on the item page and used by `/qty`; making the loan invisible in it would let two people lend the same last unit. The loan row keeps the outstanding amount, so the arithmetic is reversible |
+| Q42 | A phone may start a loan, but only a `kiosk` token or an admin closes one | the return physically happens at the space with the object in hand; letting a phone close a loan would let anyone credit a return without the thing coming back. The `user` auth level exists only for `POST /r/:code/lease` so a `member` session can lend without gaining any other write |
+| Q43 | Overdue is computed on read (`due_at < now`), with no scheduler | the app has no background process and no cron; a computed flag cannot go stale, needs no migration when the rules change, and a late return is still a normal return |
+| Q44 | The kiosk scope is a third `api_tokens.scope`, not a separate tablet secret | revoking a stolen tablet is the same operation as revoking any integration, and the table's `CHECK` is the single place that defines what a token may be. Widening it needed a table rebuild (`008`), which is cheaper than a parallel credential system |
 | Q35 | A staged photo arms `beforeunload`; the browser's own dialog asks before it is lost | the field only exists in that page, so a link, the back button or a reload deletes the picture with nothing to show for it. Our own confirm markup cannot do this (it needs a server round trip and the photo is already gone), and a custom sentence would be a new §9.2 key the browser then overrides anyway |

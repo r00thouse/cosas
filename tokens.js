@@ -7,7 +7,7 @@ import { nowIso } from "./store.js";
 export const TOKEN_LABEL = "cosas_";
 /** How much of the token is stored in clear: enough to tell tokens apart in a list. */
 export const PREFIX_LEN = TOKEN_LABEL.length + 8;
-export const SCOPES = ["read", "write"];
+export const SCOPES = ["read", "write", "kiosk"];
 
 export const hashToken = (token) => createHash("sha256").update(String(token)).digest("hex");
 
@@ -50,6 +50,9 @@ export function createTokens(db) {
     if (got.length !== want.length || !timingSafeEqual(got, want)) return null;
     // One update per request is cheap and makes "last used" honest for a small tool.
     stmt.touch.run(nowIso(), row.id);
+    // `kiosk` is deliberately not a session role: it can only reach the two lease
+    // endpoints, which check the scope directly (§8.14). It gets `member` so nothing
+    // that merely asks for a signed-in reader treats a tablet as an admin.
     return { id: row.id, name: row.name, scope: row.scope, role: row.scope === "write" ? "admin" : "member" };
   }
 

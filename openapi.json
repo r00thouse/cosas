@@ -3,22 +3,59 @@
   "info": {
     "title": "cosas API",
     "version": "1.0.0",
-    "description": "Inventory API for the hacklab. Read API.md for the narrative guide.\n\nAuth: `Authorization: Bearer cosas_…`. Tokens are created by an admin in the web app at /admin/tokens. A `read` token can only GET; a `write` token can do everything an admin can.",
-    "license": { "name": "MIT" }
+    "description": "Inventory API for the hacklab. Read API.md for the narrative guide.\n\nAuth: `Authorization: Bearer cosas_\u2026`. Tokens are created by an admin in the web app at /admin/tokens. A `read` token can only GET; a `write` token can do everything an admin can.",
+    "license": {
+      "name": "MIT"
+    }
   },
-  "servers": [{ "url": "/api/v1", "description": "Same origin as the web app" }],
-  "security": [{ "bearer": [] }],
+  "servers": [
+    {
+      "url": "/api/v1",
+      "description": "Same origin as the web app"
+    }
+  ],
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
   "tags": [
-    { "name": "meta", "description": "Index, health, docs and identity" },
-    { "name": "items", "description": "The inventory" },
-    { "name": "photos", "description": "Item photos" },
-    { "name": "bulk", "description": "Many items, one field set" },
-    { "name": "codes", "description": "Sticker codes" },
-    { "name": "tokens", "description": "Admin-only token management (browser session, not a token)" }
+    {
+      "name": "meta",
+      "description": "Index, health, docs and identity"
+    },
+    {
+      "name": "items",
+      "description": "The inventory"
+    },
+    {
+      "name": "photos",
+      "description": "Item photos"
+    },
+    {
+      "name": "bulk",
+      "description": "Many items, one field set"
+    },
+    {
+      "name": "codes",
+      "description": "Sticker codes"
+    },
+    {
+      "name": "tokens",
+      "description": "Admin-only token management (browser session, not a token)"
+    },
+    {
+      "name": "loans",
+      "description": "Lending and returns. `kiosk` tokens may only use the two POST endpoints here."
+    }
   ],
   "components": {
     "securitySchemes": {
-      "bearer": { "type": "http", "scheme": "bearer", "bearerFormat": "cosas_<43 base64url chars>" }
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "cosas_<43 base64url chars>"
+      }
     },
     "parameters": {
       "code": {
@@ -26,172 +63,687 @@
         "in": "path",
         "required": true,
         "description": "16-char Crockford base32 sticker code, case-insensitive.",
-        "schema": { "type": "string", "pattern": "^[0-9A-Za-z]{16}$" }
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9A-Za-z]{16}$"
+        }
       },
       "photoId": {
         "name": "photoId",
         "in": "path",
         "required": true,
-        "schema": { "type": "integer", "minimum": 1 }
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
       },
-      "page": { "name": "page", "in": "query", "schema": { "type": "integer", "minimum": 1, "default": 1 } },
+      "page": {
+        "name": "page",
+        "in": "query",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        }
+      },
       "perPage": {
         "name": "per_page",
         "in": "query",
-        "schema": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 }
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 50
+        }
       },
-      "q": { "name": "q", "in": "query", "description": "Free text over name, model, serial, category, location, held_by, notes.", "schema": { "type": "string", "maxLength": 100 } },
-      "category": { "name": "category", "in": "query", "schema": { "type": "string", "maxLength": 100 } },
-      "status": { "name": "status", "in": "query", "schema": { "$ref": "#/components/schemas/Status" } },
-      "forSale": { "name": "for_sale", "in": "query", "description": "`1` keeps only items marked for sale.", "schema": { "type": "string", "enum": ["1"] } }
+      "q": {
+        "name": "q",
+        "in": "query",
+        "description": "Free text over name, model, serial, category, location, held_by, notes.",
+        "schema": {
+          "type": "string",
+          "maxLength": 100
+        }
+      },
+      "category": {
+        "name": "category",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "maxLength": 100
+        }
+      },
+      "status": {
+        "name": "status",
+        "in": "query",
+        "schema": {
+          "$ref": "#/components/schemas/Status"
+        }
+      },
+      "forSale": {
+        "name": "for_sale",
+        "in": "query",
+        "description": "`1` keeps only items marked for sale.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "1"
+          ]
+        }
+      },
+      "leaseId": {
+        "name": "leaseId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "leaseState": {
+        "name": "state",
+        "in": "query",
+        "description": "`open` (default), `overdue`, `closed` or `all`.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "open",
+            "overdue",
+            "closed",
+            "all"
+          ],
+          "default": "open"
+        }
+      },
+      "leaseQ": {
+        "name": "q",
+        "in": "query",
+        "description": "Free text over the borrower name, the sticker code and the item name.",
+        "schema": {
+          "type": "string",
+          "maxLength": 100
+        }
+      }
     },
     "responses": {
       "Unauthorized": {
         "description": "Missing, unknown or revoked token.",
-        "headers": { "WWW-Authenticate": { "schema": { "type": "string" }, "example": "Bearer realm=\"cosas\"" } },
-        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+        "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "type": "string"
+            },
+            "example": "Bearer realm=\"cosas\""
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       },
       "Forbidden": {
         "description": "A read token tried to write, or a token tried to manage tokens.",
-        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       },
       "NotFound": {
         "description": "No such code, item, photo or endpoint.",
-        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       },
       "Gone": {
         "description": "The item is deleted or the sticker was retired by a rebind.",
-        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       },
       "Conflict": {
         "description": "The sticker is already in use.",
-        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       },
       "Validation": {
         "description": "A field is missing, out of range or the wrong type; `error.fields` names it.",
-        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       },
       "RateLimited": {
         "description": "More than 240 requests per minute for this token or IP.",
-        "headers": { "Retry-After": { "schema": { "type": "integer" }, "description": "Seconds to wait." } },
-        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Seconds to wait."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       }
     },
     "schemas": {
-      "Status": { "type": "string", "enum": ["available", "in_use", "broken", "missing"] },
-      "QtyMode": { "type": "string", "enum": ["count", "bin"] },
+      "Status": {
+        "type": "string",
+        "enum": [
+          "available",
+          "in_use",
+          "broken",
+          "missing"
+        ]
+      },
+      "QtyMode": {
+        "type": "string",
+        "enum": [
+          "count",
+          "bin"
+        ]
+      },
       "Item": {
         "type": "object",
-        "required": ["id", "code", "name", "category", "status", "qty", "deleted"],
+        "required": [
+          "id",
+          "code",
+          "name",
+          "category",
+          "status",
+          "qty",
+          "deleted"
+        ],
         "properties": {
-          "id": { "type": "integer" },
-          "code": { "type": "string", "example": "2h000000nf6h9ssf" },
-          "code_pretty": { "type": "string", "example": "2H00-0000-NF6H-9SSF" },
-          "sticker_url": { "type": "string", "format": "uri" },
-          "name": { "type": "string", "maxLength": 200 },
-          "category": { "type": "string", "maxLength": 100 },
-          "model": { "type": "string", "maxLength": 200 },
-          "serial": { "type": "string", "maxLength": 200 },
-          "location": { "type": "string", "maxLength": 200 },
-          "status": { "$ref": "#/components/schemas/Status" },
-          "held_by": { "type": "string", "maxLength": 200 },
-          "thanks_to": { "type": "string", "maxLength": 200 },
-          "for_sale": { "type": "boolean" },
-          "qty_mode": { "$ref": "#/components/schemas/QtyMode" },
-          "qty": { "type": "integer", "minimum": 0, "maximum": 100000 },
-          "notes": { "type": "string", "maxLength": 4000 },
-          "photo_count": { "type": "integer", "minimum": 0 },
-          "deleted": { "type": "boolean" },
-          "deleted_at": { "type": "string", "format": "date-time", "nullable": true },
-          "created_at": { "type": "string", "format": "date-time" },
-          "updated_at": { "type": "string", "format": "date-time" }
+          "id": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string",
+            "example": "2h000000nf6h9ssf"
+          },
+          "code_pretty": {
+            "type": "string",
+            "example": "2H00-0000-NF6H-9SSF"
+          },
+          "sticker_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "category": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "model": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "serial": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "location": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "status": {
+            "$ref": "#/components/schemas/Status"
+          },
+          "held_by": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "thanks_to": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "for_sale": {
+            "type": "boolean"
+          },
+          "leaseable": {
+            "type": "boolean",
+            "description": "Can be lent. Once true, a signed-in person may start a loan and the tablet may close it."
+          },
+          "qty_mode": {
+            "$ref": "#/components/schemas/QtyMode"
+          },
+          "qty": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 4000
+          },
+          "photo_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "deleted_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
         }
       },
       "ItemInput": {
         "type": "object",
-        "required": ["name", "category"],
+        "required": [
+          "name",
+          "category"
+        ],
         "properties": {
-          "code": { "type": "string", "description": "Optional; a fresh sticker is minted when omitted." },
-          "name": { "type": "string", "minLength": 1, "maxLength": 200 },
-          "category": { "type": "string", "minLength": 1, "maxLength": 100 },
-          "model": { "type": "string", "maxLength": 200 },
-          "serial": { "type": "string", "maxLength": 200 },
-          "location": { "type": "string", "maxLength": 200 },
-          "status": { "$ref": "#/components/schemas/Status" },
-          "held_by": { "type": "string", "maxLength": 200 },
-          "thanks_to": { "type": "string", "maxLength": 200 },
-          "for_sale": { "type": "boolean" },
-          "qty_mode": { "$ref": "#/components/schemas/QtyMode" },
-          "qty": { "type": "integer", "minimum": 0, "maximum": 100000 },
-          "notes": { "type": "string", "maxLength": 4000 }
+          "code": {
+            "type": "string",
+            "description": "Optional; a fresh sticker is minted when omitted."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "category": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "model": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "serial": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "location": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "status": {
+            "$ref": "#/components/schemas/Status"
+          },
+          "held_by": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "thanks_to": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "for_sale": {
+            "type": "boolean"
+          },
+          "leaseable": {
+            "type": "boolean",
+            "description": "Can be lent. Once true, a signed-in person may start a loan and the tablet may close it."
+          },
+          "qty_mode": {
+            "$ref": "#/components/schemas/QtyMode"
+          },
+          "qty": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 4000
+          }
         }
       },
       "ItemPatch": {
         "type": "object",
         "description": "Only the fields present are changed. `name` and `category` may not become empty.",
         "properties": {
-          "name": { "type": "string", "minLength": 1, "maxLength": 200 },
-          "category": { "type": "string", "minLength": 1, "maxLength": 100 },
-          "model": { "type": "string", "maxLength": 200 },
-          "serial": { "type": "string", "maxLength": 200 },
-          "location": { "type": "string", "maxLength": 200 },
-          "status": { "$ref": "#/components/schemas/Status" },
-          "held_by": { "type": "string", "maxLength": 200 },
-          "thanks_to": { "type": "string", "maxLength": 200 },
-          "for_sale": { "type": "boolean" },
-          "qty_mode": { "$ref": "#/components/schemas/QtyMode" },
-          "qty": { "type": "integer", "minimum": 0, "maximum": 100000 },
-          "notes": { "type": "string", "maxLength": 4000 }
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "category": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "model": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "serial": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "location": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "status": {
+            "$ref": "#/components/schemas/Status"
+          },
+          "held_by": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "thanks_to": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "for_sale": {
+            "type": "boolean"
+          },
+          "leaseable": {
+            "type": "boolean",
+            "description": "Can be lent. Once true, a signed-in person may start a loan and the tablet may close it."
+          },
+          "qty_mode": {
+            "$ref": "#/components/schemas/QtyMode"
+          },
+          "qty": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 4000
+          }
         }
       },
       "ItemPage": {
         "type": "object",
-        "required": ["items", "page", "per_page", "total", "pages"],
+        "required": [
+          "items",
+          "page",
+          "per_page",
+          "total",
+          "pages"
+        ],
         "properties": {
-          "items": { "type": "array", "items": { "$ref": "#/components/schemas/Item" } },
-          "page": { "type": "integer" },
-          "per_page": { "type": "integer" },
-          "total": { "type": "integer" },
-          "pages": { "type": "integer" }
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Item"
+            }
+          },
+          "page": {
+            "type": "integer"
+          },
+          "per_page": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "pages": {
+            "type": "integer"
+          }
         }
       },
       "Photo": {
         "type": "object",
         "properties": {
-          "id": { "type": "integer" },
-          "url": { "type": "string", "format": "uri" },
-          "created_at": { "type": "string", "format": "date-time" }
+          "id": {
+            "type": "integer"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
         }
       },
       "Token": {
         "type": "object",
         "description": "Token metadata. The plaintext exists only in the 201 answer of POST /tokens.",
         "properties": {
-          "id": { "type": "integer" },
-          "name": { "type": "string" },
-          "prefix": { "type": "string", "example": "cosas_3fK9xQ2m" },
-          "scope": { "type": "string", "enum": ["read", "write"] },
-          "created_by": { "type": "string" },
-          "created_at": { "type": "string", "format": "date-time" },
-          "last_used_at": { "type": "string", "format": "date-time", "nullable": true },
-          "revoked_at": { "type": "string", "format": "date-time", "nullable": true }
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string",
+            "example": "cosas_3fK9xQ2m"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "read",
+              "write",
+              "kiosk"
+            ],
+            "description": "`read` sees everything, `write` acts as an admin, `kiosk` may only start and close loans."
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_used_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "revoked_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
         }
       },
       "Error": {
         "type": "object",
-        "required": ["error"],
+        "required": [
+          "error"
+        ],
         "properties": {
           "error": {
             "type": "object",
-            "required": ["code", "message"],
+            "required": [
+              "code",
+              "message"
+            ],
             "properties": {
               "code": {
                 "type": "string",
-                "enum": ["bad_request", "unauthorized", "forbidden", "not_found", "method_not_allowed", "conflict", "gone", "too_large", "validation", "rate_limited", "internal"]
+                "enum": [
+                  "bad_request",
+                  "unauthorized",
+                  "forbidden",
+                  "not_found",
+                  "method_not_allowed",
+                  "conflict",
+                  "gone",
+                  "too_large",
+                  "validation",
+                  "rate_limited",
+                  "internal"
+                ]
               },
-              "message": { "type": "string" },
-              "fields": { "type": "object", "additionalProperties": { "type": "string" } }
+              "message": {
+                "type": "string"
+              },
+              "fields": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
             }
+          }
+        }
+      },
+      "Loan": {
+        "type": "object",
+        "description": "One loan of `qty` units of an item. The item's `qty` is what is on the shelf, so it drops while a loan is open.",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "item_id": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string",
+            "example": "2h000000nf6h9ssf"
+          },
+          "code_pretty": {
+            "type": "string",
+            "example": "2H00-0000-NF6H-9SSF"
+          },
+          "qty": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "borrower": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "web",
+              "kiosk",
+              "api"
+            ],
+            "description": "Where the loan was started."
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "due_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "returned_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "returned_by": {
+            "type": "string",
+            "nullable": true
+          },
+          "return_channel": {
+            "type": "string",
+            "enum": [
+              "web",
+              "kiosk",
+              "api"
+            ],
+            "nullable": true
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 4000
+          },
+          "overdue": {
+            "type": "boolean",
+            "description": "True while the loan is open and past `due_at`. Nothing expires it automatically."
+          }
+        }
+      },
+      "LoanInput": {
+        "type": "object",
+        "properties": {
+          "borrower": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Who takes it. Defaults to the signed-in name for an admin browser session; required for a token."
+          },
+          "hours": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 8760,
+            "default": 24
+          },
+          "qty": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1,
+            "description": "Units to lend, at most the item's `qty`."
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 4000
+          }
+        }
+      },
+      "LoanPage": {
+        "type": "object",
+        "properties": {
+          "leases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Loan"
+            }
+          },
+          "page": {
+            "type": "integer"
+          },
+          "per_page": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "pages": {
+            "type": "integer"
+          },
+          "overdue": {
+            "type": "integer",
+            "description": "Open loans past their due time, over the whole book."
           }
         }
       }
@@ -200,7 +752,9 @@
   "paths": {
     "/": {
       "get": {
-        "tags": ["meta"],
+        "tags": [
+          "meta"
+        ],
         "summary": "Index",
         "description": "Version, links and the endpoint map. Needs no token.",
         "security": [],
@@ -212,14 +766,37 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "name": { "type": "string" },
-                    "version": { "type": "string" },
-                    "api_root": { "type": "string" },
-                    "docs": { "type": "string" },
-                    "openapi": { "type": "string" },
-                    "auth": { "type": "string" },
-                    "scope": { "type": "string", "nullable": true },
-                    "endpoints": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } } }
+                    "name": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "api_root": {
+                      "type": "string"
+                    },
+                    "docs": {
+                      "type": "string"
+                    },
+                    "openapi": {
+                      "type": "string"
+                    },
+                    "auth": {
+                      "type": "string"
+                    },
+                    "scope": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "endpoints": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
                   }
                 }
               }
@@ -230,7 +807,9 @@
     },
     "/health": {
       "get": {
-        "tags": ["meta"],
+        "tags": [
+          "meta"
+        ],
         "summary": "Health probe",
         "description": "Checks the database answers. Needs no token.",
         "security": [],
@@ -239,7 +818,18 @@
             "description": "Alive.",
             "content": {
               "application/json": {
-                "schema": { "type": "object", "properties": { "ok": { "type": "boolean" }, "time": { "type": "string", "format": "date-time" } } }
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "time": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
               }
             }
           }
@@ -248,24 +838,52 @@
     },
     "/docs": {
       "get": {
-        "tags": ["meta"],
+        "tags": [
+          "meta"
+        ],
         "summary": "Integration guide",
         "description": "API.md as Markdown. Needs no token.",
         "security": [],
-        "responses": { "200": { "description": "The guide.", "content": { "text/markdown": { "schema": { "type": "string" } } } } }
+        "responses": {
+          "200": {
+            "description": "The guide.",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/openapi.json": {
       "get": {
-        "tags": ["meta"],
+        "tags": [
+          "meta"
+        ],
         "summary": "This description",
         "security": [],
-        "responses": { "200": { "description": "OpenAPI 3 document.", "content": { "application/json": { "schema": { "type": "object" } } } } }
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3 document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/me": {
       "get": {
-        "tags": ["meta"],
+        "tags": [
+          "meta"
+        ],
         "summary": "The current credential",
         "responses": {
           "200": {
@@ -275,96 +893,270 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "kind": { "type": "string", "enum": ["token", "session"] },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "token",
+                        "session"
+                      ]
+                    },
                     "id": {},
-                    "name": { "type": "string" },
-                    "scope": { "type": "string", "enum": ["read", "write"] },
-                    "role": { "type": "string", "enum": ["admin", "member"] }
+                    "name": {
+                      "type": "string"
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "read",
+                        "write"
+                      ]
+                    },
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "admin",
+                        "member"
+                      ]
+                    }
                   }
                 }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
     "/items": {
       "get": {
-        "tags": ["items"],
+        "tags": [
+          "items"
+        ],
         "summary": "List and filter items",
         "description": "Live items only, ordered by updated_at descending.",
         "parameters": [
-          { "$ref": "#/components/parameters/q" },
-          { "$ref": "#/components/parameters/category" },
-          { "$ref": "#/components/parameters/status" },
-          { "$ref": "#/components/parameters/forSale" },
-          { "$ref": "#/components/parameters/page" },
-          { "$ref": "#/components/parameters/perPage" }
+          {
+            "$ref": "#/components/parameters/q"
+          },
+          {
+            "$ref": "#/components/parameters/category"
+          },
+          {
+            "$ref": "#/components/parameters/status"
+          },
+          {
+            "$ref": "#/components/parameters/forSale"
+          },
+          {
+            "$ref": "#/components/parameters/page"
+          },
+          {
+            "$ref": "#/components/parameters/perPage"
+          }
         ],
         "responses": {
-          "200": { "description": "One page.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ItemPage" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "429": { "$ref": "#/components/responses/RateLimited" }
+          "200": {
+            "description": "One page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
         }
       },
       "post": {
-        "tags": ["items"],
+        "tags": [
+          "items"
+        ],
         "summary": "Register an item",
         "description": "Needs a write token.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ItemInput" } } } },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ItemInput"
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
             "description": "Created. The Location header is the new item.",
-            "headers": { "Location": { "schema": { "type": "string" } } },
-            "content": { "application/json": { "schema": { "type": "object", "properties": { "item": { "$ref": "#/components/schemas/Item" } } } } }
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "item": {
+                      "$ref": "#/components/schemas/Item"
+                    }
+                  }
+                }
+              }
+            }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "409": { "$ref": "#/components/responses/Conflict" },
-          "422": { "$ref": "#/components/responses/Validation" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          }
         }
       }
     },
     "/items/{code}": {
-      "parameters": [{ "$ref": "#/components/parameters/code" }],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/code"
+        }
+      ],
       "get": {
-        "tags": ["items"],
+        "tags": [
+          "items"
+        ],
         "summary": "One item",
         "responses": {
-          "200": { "description": "The item.", "content": { "application/json": { "schema": { "type": "object", "properties": { "item": { "$ref": "#/components/schemas/Item" } } } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "410": { "$ref": "#/components/responses/Gone" }
+          "200": {
+            "description": "The item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "item": {
+                      "$ref": "#/components/schemas/Item"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/Gone"
+          }
         }
       },
       "patch": {
-        "tags": ["items"],
+        "tags": [
+          "items"
+        ],
         "summary": "Edit an item",
         "description": "Needs a write token.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ItemPatch" } } } },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ItemPatch"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": { "description": "Updated item.", "content": { "application/json": { "schema": { "type": "object", "properties": { "item": { "$ref": "#/components/schemas/Item" } } } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "410": { "$ref": "#/components/responses/Gone" },
-          "422": { "$ref": "#/components/responses/Validation" }
+          "200": {
+            "description": "Updated item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "item": {
+                      "$ref": "#/components/schemas/Item"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/Gone"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          }
         }
       },
       "put": {
-        "tags": ["items"],
+        "tags": [
+          "items"
+        ],
         "summary": "Edit an item (alias of PATCH)",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ItemPatch" } } } },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ItemPatch"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": { "description": "Updated item.", "content": { "application/json": { "schema": { "type": "object" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "422": { "$ref": "#/components/responses/Validation" }
+          "200": {
+            "description": "Updated item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          }
         }
       },
       "delete": {
-        "tags": ["items"],
+        "tags": [
+          "items"
+        ],
         "summary": "Delete an item",
         "description": "Soft delete. Needs a write token. The sticker becomes free again; the item can be restored.",
         "responses": {
@@ -372,37 +1164,99 @@
             "description": "Deleted.",
             "content": {
               "application/json": {
-                "schema": { "type": "object", "properties": { "deleted": { "type": "boolean" }, "code": { "type": "string" } } }
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "deleted": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "410": { "$ref": "#/components/responses/Gone" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "410": {
+            "$ref": "#/components/responses/Gone"
+          }
         }
       }
     },
     "/items/{code}/status": {
-      "parameters": [{ "$ref": "#/components/parameters/code" }],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/code"
+        }
+      ],
       "post": {
-        "tags": ["items"],
+        "tags": [
+          "items"
+        ],
         "summary": "Change the status",
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "type": "object", "required": ["status"], "properties": { "status": { "$ref": "#/components/schemas/Status" } } } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "status"
+                ],
+                "properties": {
+                  "status": {
+                    "$ref": "#/components/schemas/Status"
+                  }
+                }
+              }
+            }
+          }
         },
         "responses": {
-          "200": { "description": "Updated item.", "content": { "application/json": { "schema": { "type": "object", "properties": { "item": { "$ref": "#/components/schemas/Item" } } } } } },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "410": { "$ref": "#/components/responses/Gone" },
-          "422": { "$ref": "#/components/responses/Validation" }
+          "200": {
+            "description": "Updated item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "item": {
+                      "$ref": "#/components/schemas/Item"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "410": {
+            "$ref": "#/components/responses/Gone"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          }
         }
       }
     },
     "/items/{code}/qty": {
-      "parameters": [{ "$ref": "#/components/parameters/code" }],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/code"
+        }
+      ],
       "post": {
-        "tags": ["items"],
+        "tags": [
+          "items"
+        ],
         "summary": "Set or bump the quantity",
         "description": "Exactly one of `qty` (absolute) or `delta` (relative). The result is clamped to 0..100000.",
         "requestBody": {
@@ -412,25 +1266,59 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "qty": { "type": "integer", "minimum": 0, "maximum": 100000 },
-                  "delta": { "type": "integer", "minimum": -100000, "maximum": 100000 }
+                  "qty": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100000
+                  },
+                  "delta": {
+                    "type": "integer",
+                    "minimum": -100000,
+                    "maximum": 100000
+                  }
                 }
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "Updated item.", "content": { "application/json": { "schema": { "type": "object", "properties": { "item": { "$ref": "#/components/schemas/Item" } } } } } },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "410": { "$ref": "#/components/responses/Gone" },
-          "422": { "$ref": "#/components/responses/Validation" }
+          "200": {
+            "description": "Updated item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "item": {
+                      "$ref": "#/components/schemas/Item"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "410": {
+            "$ref": "#/components/responses/Gone"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          }
         }
       }
     },
     "/items/{code}/rebind": {
-      "parameters": [{ "$ref": "#/components/parameters/code" }],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/code"
+        }
+      ],
       "post": {
-        "tags": ["items"],
+        "tags": [
+          "items"
+        ],
         "summary": "Give the item a fresh sticker",
         "description": "The old code is retired: scanning it later answers 410. Use for a damaged sticker only.",
         "responses": {
@@ -440,49 +1328,108 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "properties": { "item": { "$ref": "#/components/schemas/Item" }, "old_code": { "type": "string" } }
+                  "properties": {
+                    "item": {
+                      "$ref": "#/components/schemas/Item"
+                    },
+                    "old_code": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
           },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "409": { "$ref": "#/components/responses/Conflict" },
-          "410": { "$ref": "#/components/responses/Gone" }
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "$ref": "#/components/responses/Gone"
+          }
         }
       }
     },
     "/items/{code}/restore": {
-      "parameters": [{ "$ref": "#/components/parameters/code" }],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/code"
+        }
+      ],
       "post": {
-        "tags": ["items"],
+        "tags": [
+          "items"
+        ],
         "summary": "Un-delete an item",
         "responses": {
-          "200": { "description": "Restored item.", "content": { "application/json": { "schema": { "type": "object", "properties": { "item": { "$ref": "#/components/schemas/Item" } } } } } },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "409": { "$ref": "#/components/responses/Conflict" },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "200": {
+            "description": "Restored item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "item": {
+                      "$ref": "#/components/schemas/Item"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
         }
       }
     },
     "/items/{code}/photos": {
-      "parameters": [{ "$ref": "#/components/parameters/code" }],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/code"
+        }
+      ],
       "get": {
-        "tags": ["photos"],
+        "tags": [
+          "photos"
+        ],
         "summary": "List photos",
         "responses": {
           "200": {
             "description": "The item's photos.",
             "content": {
               "application/json": {
-                "schema": { "type": "object", "properties": { "photos": { "type": "array", "items": { "$ref": "#/components/schemas/Photo" } } } }
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "photos": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Photo"
+                      }
+                    }
+                  }
+                }
               }
             }
           },
-          "410": { "$ref": "#/components/responses/Gone" }
+          "410": {
+            "$ref": "#/components/responses/Gone"
+          }
         }
       },
       "post": {
-        "tags": ["photos"],
+        "tags": [
+          "photos"
+        ],
         "summary": "Upload photos",
         "description": "JPEG, PNG or WebP. 8 MB each, 8 per item. Send JSON with a `photo` data URL, `photos` array of data URLs, or multipart with the field `photo` repeated.",
         "requestBody": {
@@ -492,15 +1439,31 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "photo": { "type": "string", "description": "data:image/(jpeg|png|webp);base64,…" },
-                  "photos": { "type": "array", "items": { "type": "string" } }
+                  "photo": {
+                    "type": "string",
+                    "description": "data:image/(jpeg|png|webp);base64,\u2026"
+                  },
+                  "photos": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             },
             "multipart/form-data": {
               "schema": {
                 "type": "object",
-                "properties": { "photo": { "type": "array", "items": { "type": "string", "format": "binary" } } }
+                "properties": {
+                  "photo": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "binary"
+                    }
+                  }
+                }
               }
             }
           }
@@ -513,49 +1476,123 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "photos": { "type": "array", "items": { "$ref": "#/components/schemas/Photo" } },
-                    "item": { "$ref": "#/components/schemas/Item" }
+                    "photos": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Photo"
+                      }
+                    },
+                    "item": {
+                      "$ref": "#/components/schemas/Item"
+                    }
                   }
                 }
               }
             }
           },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "410": { "$ref": "#/components/responses/Gone" },
-          "413": { "description": "A photo is over 8 MB.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "422": { "$ref": "#/components/responses/Validation" }
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "410": {
+            "$ref": "#/components/responses/Gone"
+          },
+          "413": {
+            "description": "A photo is over 8 MB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          }
         }
       }
     },
     "/items/{code}/photos/{photoId}": {
-      "parameters": [{ "$ref": "#/components/parameters/code" }, { "$ref": "#/components/parameters/photoId" }],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/code"
+        },
+        {
+          "$ref": "#/components/parameters/photoId"
+        }
+      ],
       "get": {
-        "tags": ["photos"],
+        "tags": [
+          "photos"
+        ],
         "summary": "Photo bytes",
         "responses": {
           "200": {
             "description": "The image.",
-            "content": { "image/jpeg": { "schema": { "type": "string", "format": "binary" } }, "image/png": { "schema": { "type": "string", "format": "binary" } }, "image/webp": { "schema": { "type": "string", "format": "binary" } } }
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
           },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
         }
       },
       "delete": {
-        "tags": ["photos"],
+        "tags": [
+          "photos"
+        ],
         "summary": "Remove a photo",
         "responses": {
           "200": {
             "description": "Removed.",
-            "content": { "application/json": { "schema": { "type": "object", "properties": { "deleted": { "type": "boolean" }, "id": { "type": "integer" } } } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "deleted": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
           },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
         }
       }
     },
     "/bulk": {
       "post": {
-        "tags": ["bulk"],
+        "tags": [
+          "bulk"
+        ],
         "summary": "Apply one field set to many items",
         "description": "Allowed fields: status, category, location, held_by, thanks_to, for_sale. Up to 500 ids. An explicit empty string clears a text field.",
         "requestBody": {
@@ -564,18 +1601,43 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["ids", "fields"],
+                "required": [
+                  "ids",
+                  "fields"
+                ],
                 "properties": {
-                  "ids": { "type": "array", "maxItems": 500, "items": { "type": "integer" } },
+                  "ids": {
+                    "type": "array",
+                    "maxItems": 500,
+                    "items": {
+                      "type": "integer"
+                    }
+                  },
                   "fields": {
                     "type": "object",
                     "properties": {
-                      "status": { "$ref": "#/components/schemas/Status" },
-                      "category": { "type": "string", "maxLength": 100 },
-                      "location": { "type": "string", "maxLength": 200 },
-                      "held_by": { "type": "string", "maxLength": 200 },
-                      "thanks_to": { "type": "string", "maxLength": 200 },
-                      "for_sale": { "type": "boolean" }
+                      "status": {
+                        "$ref": "#/components/schemas/Status"
+                      },
+                      "category": {
+                        "type": "string",
+                        "maxLength": 100
+                      },
+                      "location": {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      "held_by": {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      "thanks_to": {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      "for_sale": {
+                        "type": "boolean"
+                      }
                     }
                   }
                 }
@@ -590,22 +1652,49 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "properties": { "updated": { "type": "integer" }, "fields": { "type": "array", "items": { "type": "string" } } }
+                  "properties": {
+                    "updated": {
+                      "type": "integer"
+                    },
+                    "fields": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               }
             }
           },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "422": { "$ref": "#/components/responses/Validation" }
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          }
         }
       }
     },
     "/codes": {
       "get": {
-        "tags": ["codes"],
+        "tags": [
+          "codes"
+        ],
         "summary": "Mint unused sticker codes",
         "description": "Needs a write token: it spends the offline code space. Codes are valid before any item claims them.",
-        "parameters": [{ "name": "n", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 500, "default": 1 } }],
+        "parameters": [
+          {
+            "name": "n",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 1
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Fresh codes.",
@@ -618,7 +1707,18 @@
                       "type": "array",
                       "items": {
                         "type": "object",
-                        "properties": { "code": { "type": "string" }, "code_pretty": { "type": "string" }, "sticker_url": { "type": "string", "format": "uri" } }
+                        "properties": {
+                          "code": {
+                            "type": "string"
+                          },
+                          "code_pretty": {
+                            "type": "string"
+                          },
+                          "sticker_url": {
+                            "type": "string",
+                            "format": "uri"
+                          }
+                        }
                       }
                     }
                   }
@@ -626,28 +1726,48 @@
               }
             }
           },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "422": { "$ref": "#/components/responses/Validation" }
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          }
         }
       }
     },
     "/export.csv": {
       "get": {
-        "tags": ["items"],
+        "tags": [
+          "items"
+        ],
         "summary": "The whole inventory as CSV",
         "description": "The same 15 columns as the web export: code, name, category, model, serial, location, status, held_by, thanks_to, for_sale, qty, notes, photos, created_at, updated_at.",
         "responses": {
           "200": {
             "description": "CSV, UTF-8, CRLF, quoted cells.",
-            "headers": { "Content-Disposition": { "schema": { "type": "string" } } },
-            "content": { "text/csv": { "schema": { "type": "string" } } }
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       }
     },
     "/tokens": {
       "get": {
-        "tags": ["tokens"],
+        "tags": [
+          "tokens"
+        ],
         "summary": "List tokens",
         "description": "Admin browser session only; a bearer token is refused even with scope=write.",
         "responses": {
@@ -655,15 +1775,29 @@
             "description": "Every token, newest first. Hashes are never included.",
             "content": {
               "application/json": {
-                "schema": { "type": "object", "properties": { "tokens": { "type": "array", "items": { "$ref": "#/components/schemas/Token" } } } }
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "tokens": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Token"
+                      }
+                    }
+                  }
+                }
               }
             }
           },
-          "403": { "$ref": "#/components/responses/Forbidden" }
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
         }
       },
       "post": {
-        "tags": ["tokens"],
+        "tags": [
+          "tokens"
+        ],
         "summary": "Create a token",
         "description": "Admin browser session only. The plaintext is returned once and never stored.",
         "requestBody": {
@@ -672,10 +1806,24 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["name"],
+                "required": [
+                  "name"
+                ],
                 "properties": {
-                  "name": { "type": "string", "minLength": 1, "maxLength": 100 },
-                  "scope": { "type": "string", "enum": ["read", "write"], "default": "read" }
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "read",
+                      "write",
+                      "kiosk"
+                    ],
+                    "default": "read"
+                  }
                 }
               }
             }
@@ -688,31 +1836,276 @@
               "application/json": {
                 "schema": {
                   "allOf": [
-                    { "$ref": "#/components/schemas/Token" },
+                    {
+                      "$ref": "#/components/schemas/Token"
+                    },
                     {
                       "type": "object",
-                      "properties": { "token": { "type": "string" }, "warning": { "type": "string" } }
+                      "properties": {
+                        "token": {
+                          "type": "string"
+                        },
+                        "warning": {
+                          "type": "string"
+                        }
+                      }
                     }
                   ]
                 }
               }
             }
           },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "422": { "$ref": "#/components/responses/Validation" }
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          }
         }
       }
     },
     "/tokens/{id}": {
       "delete": {
-        "tags": ["tokens"],
+        "tags": [
+          "tokens"
+        ],
         "summary": "Revoke a token",
         "description": "Admin browser session only. Immediate: the next request with that token is 401.",
-        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "minimum": 1 } }],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
         "responses": {
-          "200": { "description": "The revoked row.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Token" } } } },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "200": {
+            "description": "The revoked row.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Token"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/items/{code}/leases": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/code"
+        }
+      ],
+      "get": {
+        "tags": [
+          "loans"
+        ],
+        "summary": "Open loans and history for one item",
+        "description": "Admin session or a `write` token. A `kiosk` token is refused.",
+        "responses": {
+          "200": {
+            "description": "Open loans first, then the 50 newest closed ones.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "open": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Loan"
+                      }
+                    },
+                    "history": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Loan"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/Gone"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "loans"
+        ],
+        "summary": "Lend this item",
+        "description": "Needs `write` or `kiosk` scope. Drops the item's `qty`, sets `status` to `in_use` and `held_by` to the borrower.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoanInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Loan started. `Location` points at the loan.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`/api/v1/leases/{id}`"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "lease": {
+                      "$ref": "#/components/schemas/Loan"
+                    },
+                    "item": {
+                      "$ref": "#/components/schemas/Item"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Not marked lendable, or not enough units on the shelf.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "$ref": "#/components/responses/Gone"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          }
+        }
+      }
+    },
+    "/leases": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/leaseState"
+        },
+        {
+          "$ref": "#/components/parameters/leaseQ"
+        },
+        {
+          "$ref": "#/components/parameters/page"
+        },
+        {
+          "$ref": "#/components/parameters/perPage"
+        }
+      ],
+      "get": {
+        "tags": [
+          "loans"
+        ],
+        "summary": "The loan book",
+        "description": "Admin browser session only; a token is refused, even with `write` scope.",
+        "responses": {
+          "200": {
+            "description": "Newest loan first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoanPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/leases/{leaseId}/return": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/leaseId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "loans"
+        ],
+        "summary": "Take a loan back",
+        "description": "Needs `write` or `kiosk` scope. Puts the units back on the shelf and clears `held_by` when this was the last open loan.",
+        "responses": {
+          "200": {
+            "description": "Closed loan and the updated item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "lease": {
+                      "$ref": "#/components/schemas/Loan"
+                    },
+                    "item": {
+                      "$ref": "#/components/schemas/Item"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "That loan was already closed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "$ref": "#/components/responses/Gone"
+          }
         }
       }
     }

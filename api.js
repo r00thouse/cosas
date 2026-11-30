@@ -11,7 +11,7 @@ import { parse as parseCode, pretty as prettyCode } from "./code.js";
 import { freshCode, MAX_SHEET } from "./codes.js";
 import { STATUSES, QTY_MODES, Conflict } from "./store.js";
 import { MAX_PHOTO, MAX_PHOTOS, sniff, savePhoto, removePhoto, photoFile, parseDataUrl } from "./photos.js";
-import { bearerOf } from "./tokens.js";
+import { bearerOf, SCOPES } from "./tokens.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,7 +26,7 @@ const MAX_BULK = 500;
 // JSON bodies are small except a base64 photo: 8 MB of bytes is ~10.7 MB of text.
 const MAX_JSON = 12 * 1024 * 1024;
 // First path segments that exist, so anything else is a 404 before auth runs.
-const ROOTS = new Set(["", "docs", "openapi.json", "health", "me", "tokens", "bulk", "codes", "export.csv", "items"]);
+const ROOTS = new Set(["", "docs", "openapi.json", "health", "me", "tokens", "bulk", "codes", "export.csv", "items", "leases"]);
 
 export class ApiError extends Error {
   constructor(status, code, message, fields = null) {
@@ -67,6 +67,7 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
       held_by: row.held_by,
       thanks_to: row.thanks_to,
       for_sale: row.for_sale === 1,
+      leaseable: row.leaseable === 1,
       qty_mode: row.qty_mode,
       qty: row.qty,
       notes: row.notes,
@@ -76,6 +77,42 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
       created_at: row.created_at,
       updated_at: row.updated_at,
     };
+  }
+
+  /** /items/:code/leases — the tablet's two calls live here (§8.14). */
+  async function leaseRoutes(req, res, principal, item, seg, m) {
+    if (seg.length !== 3) throw fail(404, "not_found", "No such endpoint.");
+    if (m === "GET") {
+      if (principal.role !== "admin") throw fail(403, "forbidden", "Only an admin can see loans of an item.");
+      const open = store.openLeasesOf(item.id).map(leaseJson);
+      const history = store.leasesOf(item.id, 50).map(leaseJson);
+      return send(res, 200, { open, history });
+    }
+    if (m === "POST") {
+      requireLease(principal);
+      const body = await readJson(req);
+      const input = leaseInput(body, principal);
+      let lease;
+      try {
+        lease = store.startLease(item.id, {
+          qty: input.qty,
+          borrower: input.borrower,
+          hours: input.hours,
+          actor: leaseActor(principal),
+          channel: leaseChannel(principal),
+          tokenId: principal.kind === "token" ? principal.id : null,
+          notes: input.notes,
+        });
+      } catch (e) {
+        if (e instanceof Conflict) throw leaseConflict(e);
+        throw e;
+      }
+      log("info", "lease.start", { id: lease.id, code: lease.code, qty: lease.qty, borrower: lease.borrower, channel: lease.channel, actor: leaseActor(principal), via: "api" });
+      return send(res, 201, { lease: leaseJson(lease), item: itemJson(store.itemForScan(lease.code)) }, {
+        location: `${API_PREFIX}/leases/${lease.id}`,
+      });
+    }
+    throw fail(405, "method_not_allowed", `${m} is not allowed on this endpoint.`);
   }
 
   function photoJson(item, photo) {
@@ -174,6 +211,11 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
       if (typeof src.for_sale !== "boolean") errors.for_sale = "boolean";
       else forSale = src.for_sale ? 1 : 0;
     }
+    let leaseable = base ? base.leaseable : 0;
+    if (has("leaseable")) {
+      if (typeof src.leaseable !== "boolean") errors.leaseable = "boolean";
+      else leaseable = src.leaseable ? 1 : 0;
+    }
     if (Object.keys(errors).length) throw fail(422, "validation", "Some fields are missing or invalid.", errors);
     return {
       name,
@@ -185,6 +227,7 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
       held_by: pick("held_by", 200, ""),
       thanks_to: pick("thanks_to", 200, ""),
       for_sale: forSale,
+      leaseable,
       qty_mode: qtyMode,
       qty,
       notes: pick("notes", 4000, ""),
@@ -235,6 +278,15 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
   const requireWrite = (p) => {
     if (!canWrite(p)) throw fail(403, "forbidden", "This token is read-only (scope=read).");
   };
+  /**
+   * §8.14: starting and closing loans is the one thing a `kiosk` token may do. A
+   * browser session counts only when it is an admin's (the page itself refuses
+   * members, but the API should not depend on the page).
+   */
+  const canLease = (p) => (p.kind === "session" ? p.role === "admin" : p.scope === "write" || p.scope === "kiosk");
+  const requireLease = (p) => {
+    if (!canLease(p)) throw fail(403, "forbidden", "This token cannot start or close loans.");
+  };
 
   // ------------------------------------------------------------------ handler
 
@@ -268,8 +320,10 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
     const principal = publicGet ? optionalPrincipal(req) : principalOf(req);
 
     // A read-only credential is refused before anything else, so a write attempt
-    // never leaks whether a sticker exists.
-    if (m !== "GET" && m !== "HEAD" && !canWrite(principal)) {
+    // never leaks whether a sticker exists. Loans are the exception: a `kiosk`
+    // token may post them, and only them (§8.14).
+    const leaseWrite = m === "POST" && (seg[0] === "leases" || (seg[0] === "items" && seg[2] === "leases"));
+    if (m !== "GET" && m !== "HEAD" && !canWrite(principal) && !(leaseWrite && canLease(principal))) {
       throw fail(403, "forbidden", "This token is read-only (scope=read).");
     }
 
@@ -288,6 +342,7 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
           actions: ["POST /api/v1/items/:code/status", "POST /api/v1/items/:code/qty", "POST /api/v1/items/:code/rebind", "POST /api/v1/items/:code/restore"],
           photos: ["GET /api/v1/items/:code/photos", "POST /api/v1/items/:code/photos", "GET /api/v1/items/:code/photos/:id", "DELETE /api/v1/items/:code/photos/:id"],
           bulk: ["POST /api/v1/bulk"],
+          leases: ["GET /api/v1/leases", "POST /api/v1/leases/:id/return", "GET /api/v1/items/:code/leases", "POST /api/v1/items/:code/leases"],
           codes: ["GET /api/v1/codes?n="],
           tokens: ["GET /api/v1/tokens", "POST /api/v1/tokens", "DELETE /api/v1/tokens/:id"],
           export: ["GET /api/v1/export.csv"],
@@ -322,7 +377,7 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
         const scope = text(body.scope, 10) || "read";
         const errors = {};
         if (!name) errors.name = "required";
-        if (scope !== "read" && scope !== "write") errors.scope = "one of read, write";
+        if (!SCOPES.includes(scope)) errors.scope = `one of ${SCOPES.join(", ")}`;
         if (Object.keys(errors).length) throw fail(422, "validation", "Some fields are missing or invalid.", errors);
         const made = tokens.create({ name, scope, actor: principal.sub });
         log("info", "api_token.create", { id: made.row.id, name, scope, actor: principal.sub });
@@ -335,6 +390,33 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
         return send(res, 200, tokenJson(row));
       }
       throw fail(m === "GET" || m === "POST" || m === "DELETE" ? 404 : 405, "not_found", "No such endpoint.");
+    }
+
+    // ---- leases (§8.14)
+    if (seg[0] === "leases") {
+      if (seg.length === 1 && m === "GET") {
+        // The tablet does not browse loans; only an admin's session does.
+        if (principal.kind !== "session" || principal.role !== "admin") {
+          throw fail(403, "forbidden", "Only an admin signed in to the web app can list loans.");
+        }
+        return listLeases(res, url);
+      }
+      if (seg.length === 3 && seg[2] === "return" && m === "POST") {
+        requireLease(principal);
+        const lease = store.leaseById(seg[1]);
+        if (!lease) throw fail(404, "not_found", "No such loan.");
+        if (lease.returned_at) throw fail(409, "conflict", "That loan was already closed.");
+        try {
+          const closed = store.returnLease(lease.id, { actor: leaseActor(principal), channel: leaseChannel(principal) });
+          log("info", "lease.return", { id: closed.id, code: closed.code, qty: closed.qty, channel: closed.return_channel, actor: leaseActor(principal), via: "api" });
+          return send(res, 200, { lease: leaseJson(closed), item: itemJson(store.itemForScan(closed.code)) });
+        } catch (e) {
+          if (e instanceof Conflict) throw fail(409, "conflict", "That loan cannot be closed.");
+          throw e;
+        }
+      }
+      if (m === "GET" || m === "POST") throw fail(404, "not_found", "No such endpoint.");
+      throw fail(405, "method_not_allowed", `${m} is not allowed on this endpoint.`);
     }
 
     // ---- bulk
@@ -430,6 +512,72 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
       last_used_at: row.last_used_at || null,
       revoked_at: row.revoked_at || null,
     };
+  }
+
+  function leaseJson(row) {
+    return {
+      id: row.id,
+      item_id: row.item_id,
+      code: row.code,
+      code_pretty: prettyCode(row.code),
+      qty: row.qty,
+      borrower: row.borrower,
+      channel: row.channel,
+      started_at: row.started_at,
+      due_at: row.due_at,
+      returned_at: row.returned_at || null,
+      returned_by: row.returned_by || null,
+      return_channel: row.return_channel || null,
+      notes: row.notes,
+      overdue: !row.returned_at && Date.parse(row.due_at) < now(),
+    };
+  }
+
+  /** Who gets the audit line: the token's name, or the signed-in admin. */
+  const leaseActor = (p) => (p.kind === "session" ? p.sub : `token:${p.id}`);
+  /** Where the loan happened: a kiosk token is the tablet, anything else the API. */
+  const leaseChannel = (p) => (p.scope === "kiosk" ? "kiosk" : "api");
+
+  function listLeases(res, url) {
+    const rawState = url.searchParams.get("state") || "open";
+    const state = ["open", "overdue", "closed", "all"].includes(rawState) ? rawState : "open";
+    const q = text(url.searchParams.get("q"), 100);
+    const perPage = Math.min(MAX_PER_PAGE, Math.max(1, Number.parseInt(url.searchParams.get("per_page") || "", 10) || PER_PAGE));
+    const page = Math.max(1, Math.min(100000, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1));
+    const total = store.listLeases({ state, q, count: true });
+    const rows = store.listLeases({ state, q, limit: perPage, offset: (page - 1) * perPage });
+    return send(res, 200, {
+      leases: rows.map(leaseJson),
+      page,
+      per_page: perPage,
+      total,
+      pages: Math.max(1, Math.ceil(total / perPage)),
+      overdue: store.countOverdue(),
+    });
+  }
+
+  /** Body validation shared by the two ways of starting a loan. */
+  function leaseInput(body, principal) {
+    const errors = {};
+    const borrower = text(body.borrower, 100) || (principal.kind === "session" ? principal.name : "");
+    if (!borrower) errors.borrower = "required";
+    const hours = body.hours === undefined ? 24 : Number(body.hours);
+    if (!Number.isFinite(hours) || hours <= 0 || hours > 24 * 365) errors.hours = "positive number of hours";
+    const qty = body.qty === undefined ? 1 : Number(body.qty);
+    if (!Number.isInteger(qty) || qty < 1) errors.qty = "positive integer";
+    if (Object.keys(errors).length) throw fail(422, "validation", "Some fields are missing or invalid.", errors);
+    return { borrower, hours, qty, notes: text(body.notes, 4000) };
+  }
+
+  /** Map a store `Conflict` from a lease call onto the API's error codes. */
+  function leaseConflict(e) {
+    const reason = e.message;
+    if (reason === "not_found") return fail(404, "not_found", "No such item.");
+    if (reason === "deleted") return fail(410, "gone", "This item is deleted.");
+    if (reason === "not_leaseable") return fail(409, "conflict", "This item is not marked as lendable.");
+    if (reason === "no_qty") return fail(409, "conflict", "There are not enough units left to lend.");
+    if (reason === "already_returned") return fail(409, "conflict", "That loan was already closed.");
+    return fail(422, "validation", `The loan was refused: ${reason}.`);
   }
 
   function listItems(req, res, url) {
@@ -533,6 +681,7 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
         return send(res, 200, { item: itemJson(updated) });
       }
       if (action === "photos") return photoRoutes(req, res, principal, item, seg, m, seg.length);
+      if (action === "leases") return leaseRoutes(req, res, principal, item, seg, m);
       throw fail(404, "not_found", "No such endpoint.");
     }
 

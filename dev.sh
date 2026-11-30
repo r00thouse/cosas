@@ -367,7 +367,42 @@ cmd_test() {
     check "12.33 a revoked token is refused" 401 "$(code -H "authorization: Bearer $tok" "$APP_URL/api/v1/me")"
   fi
 
-  # rate limit: 31 rapid reads of a valid-shaped code must end in 429 (§5.4)
+  # Loans (§8.14): a lendable item, a tablet token, lend then return over the API.
+  local lcsrf wtok ktok body lcode lid
+  lcsrf=$(curl -s -b "$jar" --max-time 5 "$APP_URL/admin/tokens" | grep -o 'name="_csrf" value="[^"]*"' | head -1 | cut -d'"' -f4)
+  if [[ -z $lcsrf ]]; then
+    warn "12.34 could not read the CSRF field on /admin/tokens"; fails=$((fails + 1))
+  else
+    wtok=$(curl -s -b "$jar" --max-time 5 -X POST "$APP_URL/admin/tokens" -d "_csrf=$lcsrf" \
+      -d 'name=dev.sh lease writer' -d 'scope=write' | grep -o 'data-token>[^<]*' | cut -d'>' -f2)
+    ktok=$(curl -s -b "$jar" --max-time 5 -X POST "$APP_URL/admin/tokens" -d "_csrf=$lcsrf" \
+      -d 'name=dev.sh tablet' -d 'scope=kiosk' | grep -o 'data-token>[^<]*' | cut -d'>' -f2)
+    body=$(curl -s -b "$jar" --max-time 5 -X POST "$APP_URL/api/v1/items" \
+      -H "authorization: Bearer $wtok" -H 'content-type: application/json' \
+      -d '{"name":"dev.sh lendable","category":"tool","qty":2,"leaseable":true}')
+    lcode=$(grep -o '"code":"[0-9A-Za-z]*"' <<<"$body" | head -1 | cut -d'"' -f4)
+    if [[ -z $lcode ]]; then
+      warn "12.34 could not register a lendable item"; fails=$((fails + 1))
+    else
+      check "12.34 the item reports leaseable" 1 "$(grep -c '"leaseable":true' <<<"$body")"
+      body=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "$APP_URL/api/v1/items/$lcode/leases" \
+        -H "authorization: Bearer $ktok" -H 'content-type: application/json' -d '{"borrower":"dev.sh","hours":2}')
+      check "12.34 the tablet starts a loan" 201 "$body"
+      body=$(curl -s --max-time 5 -X POST "$APP_URL/api/v1/items/$lcode/leases" \
+        -H "authorization: Bearer $ktok" -H 'content-type: application/json' -d '{"borrower":"dev.sh","hours":2}')
+      lid=$(grep -o '"id":[0-9]*' <<<"$body" | head -1 | cut -d: -f2)
+      check "12.34 a tablet cannot browse the loan book" 403 "$(code -H "authorization: Bearer $ktok" "$APP_URL/api/v1/leases")"
+      check "12.34 the admin loan book renders" 200 "$(code -b "$jar" "$APP_URL/leases")"
+      if [[ -n $lid ]]; then
+        check "12.34 an admin session can close the loan" 200 "$(code -b "$jar" -X POST "$APP_URL/api/v1/leases/$lid/return" -H 'content-type: application/json' -d '{}')"
+        check "12.34 closing it twice → 409" 409 "$(code -b "$jar" -X POST "$APP_URL/api/v1/leases/$lid/return" -H 'content-type: application/json' -d '{}')"
+      else
+        warn "12.34 no loan id in the answer"; fails=$((fails + 1))
+      fi
+    fi
+  fi
+
+
   local last
   for i in $(seq 1 31); do last=$(code "$APP_URL/r/$first"); done
   check "12.15 rate limit → 429 on 31st GET" 429 "$last"

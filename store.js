@@ -4,7 +4,9 @@
 // Code ownership: `items.code` is the canonical CURRENT code of the item (UNIQUE);
 // `item_codes` is the claim of live items; a retired code survives only in
 // `code_history` and `forgotten_codes`.
-const EDITABLE = ["name", "category", "model", "serial", "location", "status", "held_by", "thanks_to", "for_sale", "qty_mode", "qty", "notes"];
+const EDITABLE = ["name", "category", "model", "serial", "location", "status", "held_by", "thanks_to", "for_sale", "leaseable", "qty_mode", "qty", "notes"];
+/** Loan channels, kept in sync with the CHECK in migration 007 (§8.14). */
+const LEASE_CHANNELS = ["web", "kiosk", "api"];
 const STATUSES = ["available", "in_use", "broken", "missing"];
 const QTY_MODES = ["count", "bin"];
 
@@ -22,8 +24,8 @@ export function createStore(db, { log } = {}) {
       "SELECT i.* FROM item_codes c JOIN items i ON i.id = c.item_id WHERE c.code = ? AND i.deleted_at IS NULL",
     ),
     insertItem: db.prepare(`INSERT INTO items
-      (code, code_seq, name, category, model, serial, location, status, held_by, thanks_to, for_sale, qty_mode, qty, notes, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      (code, code_seq, name, category, model, serial, location, status, held_by, thanks_to, for_sale, leaseable, qty_mode, qty, notes, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     photosOf: db.prepare("SELECT id, name, created_at FROM item_photos WHERE item_id = ? ORDER BY id"),
     photoById: db.prepare("SELECT id, name FROM item_photos WHERE id = ? AND item_id = ?"),
     insertPhoto: db.prepare("INSERT INTO item_photos (item_id, name, created_at) VALUES (?, ?, ?)"),
@@ -35,6 +37,15 @@ export function createStore(db, { log } = {}) {
     insertHistory: db.prepare("INSERT INTO code_history (code, item_id, reason, at) VALUES (?, ?, ?, ?)"),
     history: db.prepare("SELECT item_id FROM code_history WHERE code = ?"),
     audit: db.prepare("INSERT INTO items_audit (code, action, actor, before, after, at) VALUES (?, ?, ?, ?, ?, ?)"),
+    // Leases (§8.14).
+    insertLease: db.prepare(`INSERT INTO leases
+      (item_id, code, qty, borrower, actor, channel, token_id, started_at, due_at, notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    leaseById: db.prepare("SELECT * FROM leases WHERE id = ?"),
+    openLeases: db.prepare("SELECT * FROM leases WHERE item_id = ? AND returned_at IS NULL ORDER BY started_at, id"),
+    itemLeases: db.prepare("SELECT * FROM leases WHERE item_id = ? ORDER BY started_at DESC, id DESC LIMIT ?"),
+    countOpen: db.prepare("SELECT count(*) AS n FROM leases WHERE item_id = ? AND returned_at IS NULL"),
+    closeLease: db.prepare("UPDATE leases SET returned_at = ?, returned_by = ?, return_channel = ? WHERE id = ?"),
   };
 
   function audit(code, action, actor, before, after, at) {
@@ -97,6 +108,7 @@ export function createStore(db, { log } = {}) {
       fields.held_by,
       fields.thanks_to,
       fields.for_sale,
+      fields.leaseable,
       fields.qty_mode,
       fields.qty,
       fields.notes,
@@ -301,6 +313,121 @@ export function createStore(db, { log } = {}) {
     });
   }
 
+  // ------------------------------------------------------------- leases §8.14
+
+  /** Longest loan the form and the API accept: one year. */
+  const LEASE_MAX_HOURS = 24 * 365;
+
+  /** Open loans of one item, oldest first — what the item page and the kiosk show. */
+  const openLeasesOf = (itemId) => stmt.openLeases.all(itemId);
+
+  const leaseById = (id) => stmt.leaseById.get(Number(id)) || null;
+
+  /** Recent history of one item, newest first. */
+  const leasesOf = (itemId, limit = 20) => stmt.itemLeases.all(itemId, limit);
+
+  /**
+   * Lend `qty` units of an item (§8.14). One transaction, three effects: the units
+   * leave `items.qty`, the item becomes `in_use` with `held_by` naming the
+   * borrower, and the `leases` row is the durable record. Throws `Conflict` with
+   * a machine-readable code the callers map to their own errors.
+   */
+  function startLease(itemId, { qty = 1, borrower, hours, actor, channel, tokenId = null, notes = "" }) {
+    if (!LEASE_CHANNELS.includes(channel)) throw new Conflict("bad_channel");
+    const name = String(borrower ?? "").trim().slice(0, 100);
+    if (!name) throw new Conflict("borrower_required");
+    const n = Number(qty);
+    if (!Number.isInteger(n) || n < 1) throw new Conflict("qty_range");
+    const h = Number(hours);
+    if (!Number.isFinite(h) || h <= 0 || h > LEASE_MAX_HOURS) throw new Conflict("hours_range");
+    const now = nowIso();
+    const due = new Date(Date.parse(now) + Math.round(h * 3600) * 1000).toISOString();
+    return tx(() => {
+      const item = stmt.byId.get(itemId);
+      if (!item) throw new Conflict("not_found");
+      if (item.deleted_at) throw new Conflict("deleted");
+      if (!item.leaseable) throw new Conflict("not_leaseable");
+      // Bins hold "some" units and their qty is a coarse count, but lending more
+      // than a bin says it has is still a mistake.
+      if (n > item.qty) throw new Conflict("no_qty");
+      const r = stmt.insertLease.run(
+        item.id,
+        item.code,
+        n,
+        name,
+        String(actor),
+        channel,
+        tokenId,
+        now,
+        due,
+        String(notes ?? "").slice(0, 4000),
+      );
+      const id = Number(r.lastInsertRowid);
+      db.prepare("UPDATE items SET qty = qty - ?, status = 'in_use', held_by = ?, updated_at = ? WHERE id = ?").run(n, name, now, item.id);
+      audit(item.code, "lease", actor, null, { id, qty: n, borrower: name, due_at: due, channel }, now);
+      return stmt.leaseById.get(id);
+    });
+  }
+
+  /**
+   * Close a loan and put the units back (§8.14). The item only leaves `in_use`
+   * (and only forgets `held_by`) when this was its last open loan; a manual
+   * `broken`/`missing` set by an admin survives the return.
+   */
+  function returnLease(leaseId, { actor, channel }) {
+    if (!LEASE_CHANNELS.includes(channel)) throw new Conflict("bad_channel");
+    const now = nowIso();
+    return tx(() => {
+      const lease = stmt.leaseById.get(Number(leaseId));
+      if (!lease) throw new Conflict("not_found");
+      if (lease.returned_at) throw new Conflict("already_returned");
+      stmt.closeLease.run(now, String(actor), channel, lease.id);
+      const item = stmt.byId.get(lease.item_id);
+      if (item) {
+        const open = stmt.countOpen.get(item.id).n;
+        const free = open === 0;
+        db.prepare("UPDATE items SET qty = min(100000, qty + ?), status = ?, held_by = ?, updated_at = ? WHERE id = ?").run(
+          lease.qty,
+          free && item.status === "in_use" ? "available" : item.status,
+          free && item.held_by === lease.borrower ? "" : item.held_by,
+          now,
+          item.id,
+        );
+        audit(item.code, "lease_return", actor, { id: lease.id, qty: lease.qty, borrower: lease.borrower }, { qty: item.qty + lease.qty }, now);
+      }
+      return stmt.leaseById.get(lease.id);
+    });
+  }
+
+  /**
+   * The admin leases page (§8.14): open, overdue, closed or everything, optionally
+   * filtered by a search over borrower, sticker and item name.
+   */
+  function listLeases(opts = {}) {
+    const where = [];
+    const args = [];
+    if (opts.state === "open") where.push("l.returned_at IS NULL");
+    else if (opts.state === "closed") where.push("l.returned_at IS NOT NULL");
+    else if (opts.state === "overdue") {
+      where.push("l.returned_at IS NULL AND l.due_at < ?");
+      args.push(nowIso());
+    }
+    const q = String(opts.q ?? "").trim().slice(0, 100);
+    if (q) {
+      const pat = `%${escapeLike(q)}%`;
+      where.push("(l.borrower LIKE ? ESCAPE '\\' OR l.code LIKE ? ESCAPE '\\' OR coalesce(i.name, '') LIKE ? ESCAPE '\\')");
+      args.push(pat, pat, pat);
+    }
+    const filter = `FROM leases l LEFT JOIN items i ON i.id = l.item_id${where.length ? ` WHERE ${where.join(" AND ")}` : ""}`;
+    if (opts.count) return db.prepare(`SELECT count(*) AS n ${filter}`).get(...args).n;
+    return db
+      .prepare(`SELECT l.*, i.name AS item_name, i.category AS item_category ${filter} ORDER BY l.started_at DESC, l.id DESC LIMIT ? OFFSET ?`)
+      .all(...args, opts.limit || 50, opts.offset || 0);
+  }
+
+  /** Open loans whose promise has passed — the number behind the overdue badge. */
+  const countOverdue = () => db.prepare("SELECT count(*) AS n FROM leases WHERE returned_at IS NULL AND due_at < ?").get(nowIso()).n;
+
   /** Total number of non-deleted items. */
   const countLive = () => db.prepare("SELECT count(*) AS n FROM items WHERE deleted_at IS NULL").get().n;
   /** Number of non-deleted items matching the same filters as listLive(). */
@@ -370,6 +497,14 @@ export function createStore(db, { log } = {}) {
     countLive,
     countFiltered,
     distinct,
+    // Leases (§8.14).
+    startLease,
+    returnLease,
+    listLeases,
+    openLeasesOf,
+    leasesOf,
+    leaseById,
+    countOverdue,
   };
 }
 
@@ -379,4 +514,4 @@ export function escapeLike(s) {
 function assertStatus(v) {
   if (!STATUSES.includes(v)) throw new RangeError(`bad status ${v}`);
 }
-export { STATUSES, QTY_MODES, EDITABLE };
+export { STATUSES, QTY_MODES, EDITABLE, LEASE_CHANNELS };

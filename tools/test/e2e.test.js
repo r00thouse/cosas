@@ -771,6 +771,13 @@ test("api: the docs and the OpenAPI description are served from the repo", async
   assert.equal(spec.status, 200);
   assert.equal(spec.json.openapi.startsWith("3."), true);
   assert.ok(spec.json.paths["/items"], "the item list is described");
+  assert.ok(spec.json.paths["/items/{code}/leases"], "loans are described");
+  assert.ok(spec.json.paths["/leases/{leaseId}/return"], "returns are described");
+  assert.ok(
+    spec.json.components.schemas.Token.properties.scope.enum.includes("kiosk"),
+    "the token scope enum offers the tablet scope",
+  );
+  assert.match(docs.text, /Tablet \(loans only\)/, "the guide explains the kiosk scope");
 });
 
 test("api: an admin creates tokens in the web app, and a read token cannot write", async () => {
@@ -1009,3 +1016,144 @@ test("api: token management over the API needs an admin session, not a token", a
   assert.equal((await api(body.token)("/me")).status, 401);
 });
 
+// ---------------------------------------------------------------- leases (§8.14)
+
+/** Register an item through the sticker flow and return its code. */
+async function registerItem(c, { leaseable = false, qty = "1", name = "Lendable", category = "tool" } = {}) {
+  const [code] = codesOf(await c("/codes?n=1"));
+  const token = csrfOf(await c(`/r/${code}`));
+  const fields = { _csrf: token, name, category, qty };
+  if (leaseable) fields.leaseable = "1";
+  const res = await c(`/r/${code}/register`, form(fields));
+  assert.equal(res.status, 302, `register ${code}: ${res.text.slice(0, 200)}`);
+  return code;
+}
+
+test("lease: a member lends an item from their phone, and the shelf count drops", async () => {
+  const admin = await login("admin");
+  const code = await registerItem(admin, { leaseable: true, qty: "5", name: "Taladro prestable" });
+
+  const member = await login("member");
+  const page = await member(`/r/${code}`);
+  assert.equal(page.status, 200);
+  assert.match(page.text, /class="panel lease-panel"/, "a member sees the loan panel");
+  assert.match(page.text, /name="hours" value="168"/, "duration presets are offered");
+  assert.doesNotMatch(page.text, /\/rebind|\/delete/, "a member still cannot edit the item");
+
+  const token = csrfOf(page);
+  const start = await member(`/r/${code}/lease`, form({ _csrf: token, hours: "4", qty: "2" }));
+  assert.equal(start.status, 302);
+  assert.match(start.headers.get("location"), /flash=leased/);
+
+  const after = await member(`/r/${code}?flash=leased`);
+  assert.match(after.text, /Loan started\./, "the flash says it worked");
+  assert.match(after.text, /badge in_use/);
+  assert.match(after.text, /data-qty-value>3</, "two of the five units left");
+
+  // Only the tablet and admins close a loan; a phone cannot.
+  const leaseId = (after.text.match(/action="\/lease\/(\d+)\/return"/) || [])[1];
+  assert.equal(leaseId, undefined, "a member gets no return button");
+  const refused = await member("/lease/1/return", form({ _csrf: token }));
+  assert.equal(refused.status, 403);
+
+  // The admin's page lists the loan and can close it.
+  const leases = await admin("/leases");
+  assert.equal(leases.status, 200);
+  assert.match(leases.text, /Taladro prestable/);
+  assert.match(leases.text, /class="list leases"/);
+  const id = (leases.text.match(/action="\/lease\/(\d+)\/return"/) || [])[1];
+  assert.ok(id, "the admin has a return form");
+  const back = await admin(`/lease/${id}/return`, form({ _csrf: csrfOf(leases) }));
+  assert.equal(back.status, 302);
+  assert.match(back.headers.get("location"), /flash=returned/);
+
+  const freed = await admin(`/r/${code}`);
+  assert.match(freed.text, /data-qty-value>5</, "every unit is back");
+  assert.match(freed.text, /badge available/);
+});
+
+test("lease: an item that is not marked lendable refuses the form and the POST", async () => {
+  const admin = await login("admin");
+  const code = await registerItem(admin, { leaseable: false, qty: "1", name: "No prestable" });
+  const member = await login("member");
+  const page = await member(`/r/${code}`);
+  assert.doesNotMatch(page.text, /lease-panel/, "no panel on a non-lendable item");
+  const res = await member(`/r/${code}/lease`, form({ _csrf: csrfOf(page), hours: "1" }));
+  assert.equal(res.status, 302);
+  assert.match(res.headers.get("location"), /lease_err=not_leaseable/);
+
+  // Asking for the whole stock is fine; asking for more than there is is not.
+  await admin(`/r/${code}/edit`, form({ _csrf: csrfOf(await admin(`/r/${code}?edit=1`)), name: "No prestable", category: "tool", qty: "1", leaseable: "1" }));
+  const again = await member(`/r/${code}`);
+  const over = await member(`/r/${code}/lease`, form({ _csrf: csrfOf(again), hours: "1", qty: "9" }));
+  assert.match(over.headers.get("location"), /lease_err=no_qty/);
+});
+
+test("lease: the tablet uses a kiosk token to lend and to take the return", async () => {
+  const admin = await login("admin");
+  const code = await registerItem(admin, { leaseable: true, qty: "3", name: "Multimetro tablet" });
+  const { token } = await makeToken(admin, "kiosk tablet", "kiosk");
+  const kiosk = api(token);
+
+  const me = await kiosk("/me");
+  assert.equal(me.status, 200);
+  assert.equal(me.json.scope, "kiosk");
+
+  const lower = code.toLowerCase();
+  const start = await kiosk(`/items/${lower}/leases`, jsonBody({ borrower: "Sara", hours: 2, qty: 1 }));
+  assert.equal(start.status, 201, `kiosk lend: ${start.text.slice(0, 300)}`);
+  assert.equal(start.json.lease.channel, "kiosk");
+  assert.equal(start.json.lease.borrower, "Sara");
+  assert.equal(start.json.lease.overdue, false);
+  assert.equal(start.json.item.qty, 2);
+  assert.equal(start.json.item.status, "in_use");
+
+  const listed = await kiosk(`/items/${lower}/leases`);
+  assert.equal(listed.status, 403, "a tablet cannot browse the loan book");
+  assert.equal((await kiosk("/leases")).status, 403, "nor the admin list");
+
+  // A kiosk token may only touch loans: no edits, no new items, no token admin.
+  assert.equal((await kiosk(`/items/${lower}`, { ...jsonBody({ notes: "x" }), method: "PATCH" })).status, 403);
+  assert.equal((await kiosk("/items", jsonBody({ name: "x", category: "y" }))).status, 403);
+  assert.equal((await kiosk("/tokens")).status, 403);
+  assert.equal((await kiosk("/items")).status, 200, "reading the inventory stays allowed");
+
+  const back = await kiosk(`/leases/${start.json.lease.id}/return`, jsonBody({}));
+  assert.equal(back.status, 200, `kiosk return: ${back.text.slice(0, 300)}`);
+  assert.equal(back.json.lease.return_channel, "kiosk");
+  assert.equal(back.json.item.qty, 3);
+  assert.equal(back.json.item.status, "available");
+  assert.equal((await kiosk(`/leases/${start.json.lease.id}/return`, jsonBody({}))).status, 409, "a closed loan stays closed");
+  assert.equal((await kiosk("/leases/999999/return", jsonBody({}))).status, 404);
+});
+
+test("lease: the write API and the admin list agree, and the CSV gains no lease columns", async () => {
+  const admin = await login("admin");
+  const code = await registerItem(admin, { leaseable: true, qty: "2", name: "Prestable api" });
+  const { token } = await makeToken(admin, "lease writer", "write");
+  const call = api(token);
+
+  const items = await call("/items?q=Prestable api");
+  assert.equal(items.json.items[0].leaseable, true, "the flag is part of the item JSON");
+
+  const lower = code.toLowerCase();
+  const scoped = await call(`/items/${lower}/leases`);
+  assert.equal(scoped.status, 200, "a write token acts as an admin for reads");
+  assert.deepEqual(scoped.json.open, [], "nobody has it out yet");
+
+  const bad = await call(`/items/${lower}/leases`, jsonBody({ borrower: "", hours: 0 }));
+  assert.equal(bad.status, 422);
+  assert.ok(bad.json.error.fields.borrower, "a borrower is required");
+  assert.ok(bad.json.error.fields.hours, "hours must be positive");
+
+  // The same tenant session that owns the cookie jar can browse loans as an admin.
+  const asSession = (path) => admin(`/api/v1${path}`);
+  const listed = await asSession("/leases?state=all");
+  assert.equal(listed.status, 200);
+  const parsed = JSON.parse(listed.text);
+  assert.ok(parsed.leases.every((l) => typeof l.code_pretty === "string" && "overdue" in l));
+  assert.equal(typeof parsed.overdue, "number", "the overdue count rides along");
+
+  const csv = await call("/export.csv");
+  assert.doesNotMatch(csv.text.split("\r\n")[0], /lease|due_at/, "the export keeps its 15 columns");
+});
