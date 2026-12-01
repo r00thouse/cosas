@@ -364,6 +364,12 @@
             "type": "integer",
             "minimum": 0
           },
+          "main_photo_url": {
+            "type": "string",
+            "format": "uri",
+            "nullable": true,
+            "description": "API URL of the first photo in display order, or null when the item has none."
+          },
           "deleted": {
             "type": "boolean"
           },

@@ -1261,7 +1261,9 @@ silently anonymous. Everything else needs one.
 
 **Shape.** snake_case throughout, timestamps ISO 8601 UTC. An item carries both
 `code` (canonical, lowercase) and `code_pretty` (`XXXX-XXXX-XXXX-XXXX`), plus
-`sticker_url`, `photo_count`, `deleted` and `deleted_at`. `for_sale` is a boolean
+`sticker_url`, `photo_count`, `main_photo_url`, `deleted` and `deleted_at`.
+`main_photo_url` is the first photo in display order (`null` when there are none),
+the same URL `GET /items/:code/photos/:id` serves. `for_sale` is a boolean
 in JSON (the column is `0|1`). Codes are case-insensitive on input.
 
 **Endpoints.** `GET|POST /items`, `GET|PATCH|PUT|DELETE /items/:code`,
@@ -1300,12 +1302,14 @@ in JSON (the column is `0|1`). Codes are case-insensitive on input.
 - `GET /members?q=&page=&per_page=` lists the directory for a kiosk or `write`
   token (§8.15). `read` tokens and members get `403`.
 - `GET /` carries a `capabilities` array so a client can tell an old server from
-  a new one: `["members","member-leases","kiosk-open-leases","setup-qr"]`.
+  a new one: `["members","member-leases","kiosk-open-leases","setup-qr","main-photo"]`.
 - `GET /codes?n=` mints codes with `freshCode` (1..500); it needs `scope=write`
   because it spends the HMAC code space.
 - Photos: `POST` as JSON `{photo: dataURL}` / `{photos: [dataURL]}`, or multipart
   with the field `photo` repeated. Same `sniff`, `MAX_PHOTO` (8 MB) and
-  `MAX_PHOTOS` (8) as §8.8; `201 {photos, item}`.
+  `MAX_PHOTOS` (8) as §8.8; `201 {photos, item}`. The list is in display order, so
+  its first row is the main photo; every item object also carries
+  `main_photo_url` for that row (or `null`).
 - `GET /export.csv` is the §8 route 17 export: the same 15 columns in the same
   order, the bare header row, CRLF, every value quoted. One export, two doors.
 
