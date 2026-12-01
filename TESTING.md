@@ -159,6 +159,14 @@ bug report can just say "12.7 fails".
     works again with the same id and position; the list warning is gone. Sending no
     file or a non-image keeps the row missing; more than one file is refused with
     *Replace one photo at a time*.
+13b. **Photo order and the list photo** (12.37) — with three photos on one item, the
+    first tile carries **Main photo** and every tile has ← / → / *Make main*. The
+    first tile has no ←, the last no →. Move one right, make the last one main, and
+    reload: the order sticks. The list now starts each row with the main photo
+    (square, fixed size); *Hide photos* / *Show photos* under the filters toggles it
+    and the choice survives a reload. An item with no photos, or a photo whose file
+    was deleted, shows the neutral placeholder. `/audit` lists each move as
+    **Photo moved** with its old → new position.
 14. **Add from the phone** (12.24) — click *Add* in the header. The page offers the
     camera and a box to type a code. Type a code from step 4 → you land on its sticker
     page. Visiting `/add` reserves nothing: the code stays unclaimed until you submit

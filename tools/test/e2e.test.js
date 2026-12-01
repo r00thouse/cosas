@@ -659,6 +659,66 @@ test("photos: multipart register, add several, delete one, access control", asyn
   assert.equal((await c(`/r/${code}/photo/${firstId}/delete`, form({ _csrf: token }))).status, 404);
 });
 
+test("photos can be reordered, the first is main, and the list can show it (§8.4, §8.8)", async () => {
+  const c = await login("admin");
+  const [code] = codesOf(await c("/codes?n=1"));
+  const token = csrfOf(await c(`/r/${code}`));
+  const name = "Cosa reordenable";
+  assert.equal((await c(`/r/${code}/register`, form({ _csrf: token, name, category: "sbc" }))).status, 302);
+  // A second item with no photos exercises the placeholder in the real list.
+  const [noPhotoCode] = codesOf(await c("/codes?n=1"));
+  const noPhotoToken = csrfOf(await c(`/r/${noPhotoCode}`));
+  assert.equal((await c(`/r/${noPhotoCode}/register`, form({ _csrf: noPhotoToken, name: "Cosa sin foto", category: "sbc" }))).status, 302);
+
+  // Three photos, appended in order: ids[0] is main.
+  const photoForm = () => form({ _csrf: token, photo_data: `data:image/png;base64,${PNG.toString("base64")}` });
+  for (let i = 0; i < 3; i += 1) assert.equal((await c(`/r/${code}/photo`, photoForm())).status, 302);
+  const gridIds = (html) => [...html.matchAll(/<img class="photo-thumb" src="\/photo\/[0-9a-z]+\/(\d+)"/g)].map((m) => m[1]);
+  const itemPage = async () => (await c(`/r/${code}`)).text;
+  const ids = gridIds(await itemPage());
+  assert.equal(ids.length, 3);
+  assert.match(await itemPage(), /class="photo-main"/);
+  const mainId = async () => ((await itemPage()).match(/<li class="photo-main">[\s\S]*?<img class="photo-thumb" src="\/photo\/[0-9a-z]+\/(\d+)"/) || [])[1];
+  assert.equal(await mainId(), ids[0], "the first photo is the main one");
+
+  // The list shows the main photo by default and remembers "no photos" in a cookie.
+  const list = async (extra = "") => (await c(`/?q=${encodeURIComponent(name)}${extra}`));
+  const rowFor = (html) => html.split("<tr>").slice(1).find((r) => r.includes(name)) || "";
+  const defaultList = rowFor((await list()).text);
+  assert.match(defaultList, new RegExp(`<img class="list-thumb" src="/photo/${code}/${ids[0]}"`), "main photo in the index");
+  assert.doesNotMatch(rowFor((await list("&photos=0")).text), /list-thumb/, "the option can hide photos");
+  assert.doesNotMatch(rowFor((await list()).text), /list-thumb/, "the cookie remembers the choice");
+  assert.match(rowFor((await list("&photos=1")).text), new RegExp(`src="/photo/${code}/${ids[0]}"`), "and turns back on");
+  const noPhotoRow = (await c(`/?q=${encodeURIComponent("Cosa sin foto")}`)).text.split("<tr>").slice(1).find((r) => r.includes("Cosa sin foto")) || "";
+  assert.match(noPhotoRow, /class="list-thumb list-thumb-empty"/, "items without photos get the placeholder");
+
+  // A member may see photos but may not reorder them.
+  const member = await login("member");
+  const memberToken = csrfOf(await member(`/r/${code}`));
+  assert.equal((await member(`/r/${code}/photo/${ids[0]}/move`, form({ _csrf: memberToken, dir: "right" }))).status, 403);
+
+  // dir=right swaps the first two; dir=main brings the last one to the front.
+  assert.equal((await c(`/r/${code}/photo/${ids[0]}/move`, form({ _csrf: token, dir: "right" }))).status, 302);
+  assert.deepEqual(gridIds(await itemPage()), [ids[1], ids[0], ids[2]]);
+  assert.equal(await mainId(), ids[1]);
+  const toMain = await c(`/r/${code}/photo/${ids[2]}/move`, form({ _csrf: token, dir: "main" }));
+  assert.equal(toMain.status, 302);
+  assert.equal(toMain.headers.get("location"), `/r/${code.toLowerCase()}?flash=photo_moved`);
+  assert.deepEqual(gridIds(await itemPage()), [ids[2], ids[1], ids[0]]);
+  assert.match(rowFor((await list()).text), new RegExp(`<img class="list-thumb" src="/photo/${code}/${ids[2]}"`), "the list follows the new main photo");
+
+  assert.equal((await c(`/r/${code}/photo/${ids[2]}/move`, form({ _csrf: token, dir: "sideways" }))).status, 422);
+  assert.equal((await c(`/r/${code}/photo/999999/move`, form({ _csrf: token, dir: "left" }))).status, 404);
+
+  // Both moves are in the audit log with their old and new positions.
+  const audit = await c(`/audit?action=photo_move&q=${code}`);
+  assert.equal(audit.status, 200);
+  assert.match(audit.text, /Photo moved/);
+  assert.match(audit.text, /Position/);
+  assert.match(audit.text, />1</);
+  assert.match(audit.text, />3</);
+});
+
 test("list warns about items without photos and items whose files are gone (§8.4)", async () => {
   const c = await login("admin");
   const rowFor = (html, name) => html.split("<tr>").find((r) => r.includes(name)) || "";

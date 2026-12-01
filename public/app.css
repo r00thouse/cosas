@@ -248,6 +248,14 @@ table.list th, table.list td { text-align: left; padding: 0.55rem 0.6rem; border
 table.list tr:last-child td { border-bottom: 0; }
 table.list th { color: var(--muted); font-weight: 500; font-size: 0.85rem; }
 table.list td:first-child a { font-weight: 600; text-decoration: none; }
+/* §8.4: the main-photo option. A fixed square keeps rows even; the placeholder is
+   the same size as a real photo so the name column does not jump when one appears. */
+.list-photos-toggle { margin: 0 0 0.5rem; }
+.list-item-link { display: inline-flex; align-items: center; min-width: 0; }
+.list-thumb { display: block; flex: 0 0 auto; width: 2.5rem; height: 2.5rem; object-fit: cover; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-soft, #eee); }
+.list-thumb-empty { display: flex; align-items: center; justify-content: center; color: var(--muted); }
+.list-thumb-empty svg { width: 1.2rem; height: 1.2rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.list-thumb + .list-name { margin-left: 0.55rem; }
 /* §8.4a: row pickers and the bulk panel under the table */
 .bulk-form { margin: 0; }
 .pick { width: auto; margin: 0 0.45rem 0 0; accent-color: var(--accent); vertical-align: -0.1em; position: relative; z-index: 1; }
@@ -391,6 +399,15 @@ table.leases td:nth-child(4), table.leases td:nth-child(5) { white-space: nowrap
 .photo-queue.js:not(.has-photos) .photo-preview-row { display: none; }
 .photo-grid form { margin: 0; }
 .photo-grid button.link { font-size: 0.85rem; padding: 0 0 0.15rem; }
+/* §8.8 ordering: the first tile is the main photo (the list thumbnail), and every
+   tile carries plain-form arrows plus "Make main" so it works without JS. */
+.photo-frame { position: relative; }
+.photo-main { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+.photo-main-label { position: absolute; top: 0.35rem; left: 0.35rem; padding: 0.1rem 0.4rem; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: 0.7rem; line-height: 1.2; }
+.photo-tools { display: flex; flex-wrap: wrap; align-items: center; }
+.photo-tools > * + * { margin-left: 0.35rem; }
+.photo-tools .photo-move { margin: 0; }
+.photo-tools button.link { padding: 0.1rem 0.35rem; border: 1px solid var(--line); border-radius: 6px; }
 /* "Take photo" / "Choose files": file inputs dressed as buttons (§8.8). The input is
    visually hidden but stays in the form and in the tab order; the label shows focus. */
 .sr-only {

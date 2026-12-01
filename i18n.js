@@ -102,6 +102,10 @@ export const STRINGS = {
   "photo.take": { en: "Take photo", es: "Tomar foto" },
   "photo.choose": { en: "Choose files", es: "Elegir archivos" },
   "photo.remove": { en: "Remove", es: "Quitar" },
+  "photo.main": { en: "Main photo", es: "Foto principal" },
+  "photo.make_main": { en: "Make main", es: "Hacer principal" },
+  "photo.move_left": { en: "Move photo left", es: "Mover foto a la izquierda" },
+  "photo.move_right": { en: "Move photo right", es: "Mover foto a la derecha" },
   "crop.rotate": { en: "Rotate", es: "Girar" },
   "crop.whole": { en: "Use whole photo", es: "Usar foto completa" },
   "crop.apply": { en: "Crop", es: "Recortar" },
@@ -170,6 +174,7 @@ export const STRINGS = {
   "action.photo_saved": { en: "Photo saved.", es: "Foto guardada." },
   "action.photo_removed": { en: "Photo deleted.", es: "Foto borrada." },
   "action.photo_replaced": { en: "Photo replaced.", es: "Foto reemplazada." },
+  "action.photo_moved": { en: "Photo order saved.", es: "Orden de las fotos guardado." },
 
   "list.search_placeholder": { en: "Search", es: "Buscar" },
   "list.anon_title": { en: "You are not logged in", es: "No iniciaste sesión" },
@@ -190,6 +195,9 @@ export const STRINGS = {
   "list.scan_hint": { en: "Scan a sticker", es: "Escanea una etiqueta" },
   "list.photo_none": { en: "No photos", es: "Sin fotos" },
   "list.photo_lost": { en: "Photo files missing ({missing} of {total})", es: "Faltan fotos ({missing} de {total})" },
+  "list.photo_placeholder": { en: "No photo", es: "Sin foto" },
+  "list.show_photos": { en: "Show photos", es: "Mostrar fotos" },
+  "list.hide_photos": { en: "Hide photos", es: "Ocultar fotos" },
 
   "bulk.title": { en: "Bulk edit", es: "Edición por lotes" },
   "bulk.hint": {
@@ -244,6 +252,7 @@ export const STRINGS = {
     en: "Replace one photo at a time.",
     es: "Reemplaza una foto a la vez.",
   },
+  "err.bad_move": { en: "That photo cannot move there.", es: "Esa foto no se puede mover ahí." },
   "err.photo_too_big": { en: "The photo is larger than 8 MB.", es: "La foto pesa más de 8 MB." },
   "err.photo_limit": {
     en: "That item already has the maximum number of photos.",
@@ -377,6 +386,7 @@ export const STRINGS = {
   "audit.empty_value": { en: "empty", es: "vacío" },
   "audit.no_changes": { en: "No field changed.", es: "Ningún campo cambió." },
   "audit.photo": { en: "Photo", es: "Foto" },
+  "audit.position": { en: "Position", es: "Posición" },
   "audit.sticker": { en: "Sticker", es: "Etiqueta" },
   "audit.action.register": { en: "Registered", es: "Registrada" },
   "audit.action.update": { en: "Edited", es: "Editada" },
@@ -386,6 +396,7 @@ export const STRINGS = {
   "audit.action.photo_add": { en: "Photo added", es: "Foto agregada" },
   "audit.action.photo_replace": { en: "Photo replaced", es: "Foto reemplazada" },
   "audit.action.photo_remove": { en: "Photo removed", es: "Foto quitada" },
+  "audit.action.photo_move": { en: "Photo moved", es: "Foto movida" },
   "audit.action.delete": { en: "Deleted", es: "Eliminada" },
   "audit.action.restore": { en: "Restored", es: "Restaurada" },
   "audit.action.rebind": { en: "New sticker", es: "Etiqueta nueva" },

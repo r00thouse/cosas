@@ -141,8 +141,21 @@ function bulkPanel(c) {
 </details>`;
 }
 
-export function listPage(c, { rows, total, page, pages, filters, categories, locations, photoWarnings, flash = null }) {
+/** The list's main-photo square: image when there is one, neutral placeholder otherwise. */
+function listThumb(c, row, thumb) {
+  const label = c.t("list.photo_placeholder");
+  if (!thumb || thumb.missing) {
+    return html`<span class="list-thumb list-thumb-empty" role="img" aria-label="${label}" title="${label}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg></span>`;
+  }
+  return html`<img class="list-thumb" src="/photo/${row.code.toLowerCase()}/${thumb.id}" alt="" loading="lazy">`;
+}
+
+export function listPage(c, {
+  rows, total, page, pages, filters, categories, locations, photoWarnings, photoThumbs = null,
+  showPhotos = false, flash = null,
+}) {
   const { t, member, admin } = c;
+  const showThumbs = showPhotos && member;
   const from = rows.length ? (page - 1) * 50 + 1 : 0;
   const to = (page - 1) * 50 + rows.length;
   const opts = (values, selected) =>
@@ -158,11 +171,22 @@ export function listPage(c, { rows, total, page, pages, filters, categories, loc
     const s = u.toString();
     return s ? `/?${s}` : "/";
   };
+  // The list remembers this choice in a cookie; the link only carries the filters.
+  const photoQs = (want) => {
+    const u = new URLSearchParams();
+    if (filters.q) u.set("q", filters.q);
+    if (filters.category) u.set("category", filters.category);
+    if (filters.status) u.set("status", filters.status);
+    u.set("photos", want ? "1" : "0");
+    return `/?${u.toString()}`;
+  };
   const table = html`<table class="list">
   <thead><tr><th>${t("item.name")}</th><th>${t("item.category")}</th><th>${t("item.status")}</th><th>${t("item.location")}</th></tr></thead>
   <tbody>${rows.map(
     (r) => html`<tr>
-      <td data-label="${t("item.name")}">${admin ? html`<input class="pick" type="checkbox" name="id" value="${r.id}" aria-label="${t("bulk.pick", { name: r.name || r.code })}">` : raw("")}<a href="/r/${r.code.toLowerCase()}">${r.name || r.code}</a>${r.for_sale ? saleIcon(t) : raw("")}${photoWarnings?.get(r.id) ? photoWarn(t, photoWarnings.get(r.id)) : raw("")}</td>
+      <td data-label="${t("item.name")}">${admin ? html`<input class="pick" type="checkbox" name="id" value="${r.id}" aria-label="${t("bulk.pick", { name: r.name || r.code })}">` : raw("")}${showThumbs
+        ? html`<a class="list-item-link" href="/r/${r.code.toLowerCase()}">${listThumb(c, r, photoThumbs && photoThumbs.get(r.id))}<span class="list-name">${r.name || r.code}</span></a>`
+        : html`<a href="/r/${r.code.toLowerCase()}">${r.name || r.code}</a>`}${r.for_sale ? saleIcon(t) : raw("")}${photoWarnings && photoWarnings.get(r.id) ? photoWarn(t, photoWarnings.get(r.id)) : raw("")}</td>
       <td data-label="${t("item.category")}">${r.category}</td>
       <td data-label="${t("item.status")}"><span class="badge ${r.status}">${t(`item.status.${r.status}`)}</span></td>
       <td data-label="${t("item.location")}">${r.location}</td>
@@ -189,6 +213,9 @@ ${flash ? html`<p class="hint" role="status">${t(flash.key, flash.count === unde
   <button class="primary" type="submit">${t("list.search_placeholder")}</button>
   ${filters.q || filters.category || filters.status ? html`<a class="button" href="/">${t("list.clean")}</a>` : raw("")}
 </form>
+${member
+  ? html`<p class="list-photos-toggle"><a class="button" href="${photoQs(!showThumbs)}">${t(showThumbs ? "list.hide_photos" : "list.show_photos")}</a></p>`
+  : raw("")}
 ${rows.length === 0
   ? html`<p>${member ? t("list.empty") : t("list.empty_public")} ${admin ? html`<a href="/codes">${t("list.empty_member")}</a>` : raw("")}</p>`
   : admin
@@ -480,6 +507,8 @@ function auditDetails(c, row) {
     case "photo_replace":
     case "photo_remove":
       return html`<span class="audit-field">${t("audit.photo")}</span> ${(after && after.name) || (before && before.name) || ""}`;
+    case "photo_move":
+      return html`<span class="audit-field">${t("audit.photo")}</span> ${(after && after.name) || (before && before.name) || ""} <span class="audit-field">${t("audit.position")}</span> <span class="audit-old">${before && before.position}</span> <span aria-hidden="true">→</span> <span class="audit-new">${after && after.position}</span>`;
     case "lease":
       return html`<ul class="audit-diff">
 <li><span class="audit-field">${t("leases.col_borrower")}</span> ${after && after.borrower}</li>
@@ -582,7 +611,12 @@ ${pager}`;
   return layout(c, { title: t("audit.title"), page: "audit", body });
 }
 
-/** The item's photos, missing-file recovery, and its one upload form (§8.8). */
+/** One reorder button: left/right swaps a neighbour, main moves the photo first. */
+function photoMoveForm(c, code, id, dir, label, text) {
+  return html`<form class="photo-move" method="post" action="/r/${code.toLowerCase()}/photo/${id}/move">${csrfField(c)}<input type="hidden" name="dir" value="${dir}"><button class="link" type="submit" aria-label="${label}" title="${label}">${text}</button></form>`;
+}
+
+/** The item's photos, order controls, missing-file recovery, and upload form (§8.8). */
 export function photoPanel(c, item, code, photos = [], missingPhotoIds = new Set()) {
   const { t } = c;
   const base = `/photo/${code.toLowerCase()}`;
@@ -595,10 +629,26 @@ ${missing
   : raw("")}
 ${photos.length
   ? html`<ul class="photo-grid">
-${photos.map((p) =>
-  missingPhotoIds.has(p.id)
-    ? html`<li class="photo-missing">
+${photos.map((p, i) => {
+  const main = i === 0;
+  const deleteForm = html`<form method="post" action="/r/${code.toLowerCase()}/photo/${p.id}/delete">
+${csrfField(c)}
+<button class="link danger" type="submit">${t("photo.delete")}</button>
+</form>`;
+  const tools = html`<div class="photo-tools">
+${i > 0 ? photoMoveForm(c, code, p.id, "left", t("photo.move_left"), "←") : raw("")}
+${i < photos.length - 1 ? photoMoveForm(c, code, p.id, "right", t("photo.move_right"), "→") : raw("")}
+${i > 0 ? photoMoveForm(c, code, p.id, "main", t("photo.make_main"), t("photo.make_main")) : raw("")}
+${deleteForm}
+</div>`;
+  const badge = main ? html`<span class="photo-main-label">${t("photo.main")}</span>` : raw("");
+  if (missingPhotoIds.has(p.id)) {
+    return html`<li class="photo-missing${main ? " photo-main" : ""}">
+<div class="photo-frame">
 <div class="photo-missing-box" role="img" aria-label="${t("photo.missing")}"><span>${t("photo.missing")}</span></div>
+${badge}
+</div>
+${tools}
 <form method="post" action="/r/${code.toLowerCase()}/photo/${p.id}/replace" enctype="multipart/form-data">
 ${csrfField(c)}
 <label class="button photo-replace-pick" for="photo-replace-${p.id}">${t("photo.replace")}</label>
@@ -608,19 +658,16 @@ ${csrfField(c)}
 <button class="primary" type="submit">${t("photo.upload")}</button>
 </div>
 </form>
-<form method="post" action="/r/${code.toLowerCase()}/photo/${p.id}/delete">
-${csrfField(c)}
-<button class="link danger" type="submit">${t("photo.delete")}</button>
-</form>
-</li>`
-    : html`<li>
+</li>`;
+  }
+  return html`<li class="${main ? "photo-main" : ""}">
+<div class="photo-frame">
 <a href="${base}/${p.id}"><img class="photo-thumb" src="${base}/${p.id}" alt="${t("item.photo")}" loading="lazy"></a>
-<form method="post" action="/r/${code.toLowerCase()}/photo/${p.id}/delete">
-${csrfField(c)}
-<button class="link danger" type="submit">${t("photo.delete")}</button>
-</form>
-</li>`,
-)}
+${badge}
+</div>
+${tools}
+</li>`;
+})}
 </ul>`
   : html`<p class="hint">${t("photo.none")}</p>`}
 <form method="post" action="/r/${code.toLowerCase()}/photo" enctype="multipart/form-data">

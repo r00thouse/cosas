@@ -12,7 +12,7 @@ const QTY_MODES = ["count", "bin"];
 /** Every action `items_audit` can store, in the order the audit filter lists them. */
 const AUDIT_ACTIONS = [
   "register", "update", "bulk_update", "status", "qty", "photo_add", "photo_replace",
-  "photo_remove", "delete", "restore", "rebind", "lease", "lease_return",
+  "photo_remove", "photo_move", "delete", "restore", "rebind", "lease", "lease_return",
 ];
 
 export const nowIso = () => new Date().toISOString();
@@ -31,9 +31,10 @@ export function createStore(db, { log } = {}) {
     insertItem: db.prepare(`INSERT INTO items
       (code, code_seq, name, category, model, serial, location, status, held_by, thanks_to, for_sale, leaseable, qty_mode, qty, notes, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-    photosOf: db.prepare("SELECT id, name, created_at FROM item_photos WHERE item_id = ? ORDER BY id"),
-    photoById: db.prepare("SELECT id, name FROM item_photos WHERE id = ? AND item_id = ?"),
-    insertPhoto: db.prepare("INSERT INTO item_photos (item_id, name, created_at) VALUES (?, ?, ?)"),
+    photosOf: db.prepare("SELECT id, name, position, created_at FROM item_photos WHERE item_id = ? ORDER BY position, id"),
+    photoById: db.prepare("SELECT id, name, position FROM item_photos WHERE id = ? AND item_id = ?"),
+    nextPhotoPosition: db.prepare("SELECT COALESCE(MAX(position), 0) + 1 AS n FROM item_photos WHERE item_id = ?"),
+    insertPhoto: db.prepare("INSERT INTO item_photos (item_id, name, created_at, position) VALUES (?, ?, ?, ?)"),
     updatePhoto: db.prepare("UPDATE item_photos SET name = ? WHERE id = ?"),
     deletePhoto: db.prepare("DELETE FROM item_photos WHERE id = ?"),
     insertCode: db.prepare("INSERT INTO item_codes (code, item_id, created_at) VALUES (?, ?, ?)"),
@@ -223,16 +224,45 @@ export function createStore(db, { log } = {}) {
     });
   }
 
-  /** Photos of an item, oldest first (§8.8). The panel shows them in this order. */
+  /**
+   * Photos of an item in display order (§8.8). The first row is the main photo,
+   * the one the list shows; `position` is 1-based and independent of the row id.
+   */
   const photosOf = (itemId) => stmt.photosOf.all(itemId);
 
-  /** Attach an already-written file name to an item; returns the new photo list. */
+  /** Attach an already-written file name to the end of the item's photo order. */
   function addPhoto(itemId, code, name, actor) {
     const now = nowIso();
-    stmt.insertPhoto.run(itemId, String(name), now);
+    const position = stmt.nextPhotoPosition.get(itemId).n;
+    stmt.insertPhoto.run(itemId, String(name), now, position);
     db.prepare("UPDATE items SET updated_at = ? WHERE id = ?").run(now, itemId);
-    audit(code, "photo_add", actor, null, { name }, now);
+    audit(code, "photo_add", actor, null, { name, position }, now);
     return stmt.photosOf.all(itemId);
+  }
+
+  /**
+   * Move one photo one slot left/right, or to the front as the main photo
+   * (§8.8). The whole order is rewritten inside the transaction, so a database
+   * whose positions drifted (old rows, manual edits) comes out contiguous.
+   * Returns null when the photo is not this item's; a no-op move changes nothing.
+   */
+  function movePhoto(itemId, photoId, code, direction, actor) {
+    const rows = stmt.photosOf.all(itemId);
+    const from = rows.findIndex((p) => p.id === Number(photoId));
+    if (from < 0) return null;
+    const to = direction === "left" ? from - 1 : direction === "right" ? from + 1 : direction === "main" ? 0 : -1;
+    if (to < 0 || to >= rows.length) return { photo: rows[from], from, to: from, moved: false };
+    if (to === from) return { photo: rows[from], from, to, moved: false };
+    const now = nowIso();
+    const moved = rows[from];
+    tx(() => {
+      rows.splice(to, 0, rows.splice(from, 1)[0]);
+      const setPosition = db.prepare("UPDATE item_photos SET position = ? WHERE id = ?");
+      rows.forEach((photo, i) => setPosition.run(i + 1, photo.id));
+      db.prepare("UPDATE items SET updated_at = ? WHERE id = ?").run(now, itemId);
+      audit(code, "photo_move", actor, { name: moved.name, position: from + 1 }, { name: moved.name, position: to + 1 }, now);
+    });
+    return { photo: moved, from, to, moved: true };
   }
 
   /**
@@ -265,13 +295,22 @@ export function createStore(db, { log } = {}) {
     return db.prepare("SELECT name FROM item_photos").all().map((r) => r.name);
   }
 
-  /** item_id -> the file names of its photos, for the list's integrity hint (§8.4). */
+  /** item_id -> photo file names in display order, for the list (§8.4). */
   function photoNamesByItem() {
     const map = new Map();
-    for (const r of db.prepare("SELECT item_id, name FROM item_photos ORDER BY id").all()) {
+    for (const r of db.prepare("SELECT item_id, name FROM item_photos ORDER BY item_id, position, id").all()) {
       const list = map.get(r.item_id);
       if (list) list.push(r.name);
       else map.set(r.item_id, [r.name]);
+    }
+    return map;
+  }
+
+  /** item_id -> {id, name} of its first photo, the main one shown in the list (§8.4). */
+  function photoHeads() {
+    const map = new Map();
+    for (const r of db.prepare("SELECT item_id, id, name FROM item_photos ORDER BY item_id, position, id").all()) {
+      if (!map.has(r.item_id)) map.set(r.item_id, { id: r.id, name: r.name });
     }
     return map;
   }
@@ -607,10 +646,12 @@ export function createStore(db, { log } = {}) {
     bulkUpdate,
     photosOf,
     addPhoto,
+    movePhoto,
     replacePhoto,
     removePhoto,
     photoNames,
     photoNamesByItem,
+    photoHeads,
     photoCounts,
     softDelete,
     restore,

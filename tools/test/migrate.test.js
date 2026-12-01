@@ -12,6 +12,11 @@ import * as m1 from "../../db/migrations/001_init.js";
 import * as m2 from "../../db/migrations/002_code_history.js";
 import * as m3 from "../../db/migrations/003_photo.js";
 import * as m4 from "../../db/migrations/004_item_photos.js";
+import * as m5 from "../../db/migrations/005_thanks_and_sale.js";
+import * as m6 from "../../db/migrations/006_api_tokens.js";
+import * as m7 from "../../db/migrations/007_leases.js";
+import * as m8 from "../../db/migrations/008_kiosk_scope.js";
+import * as m9 from "../../db/migrations/009_members.js";
 
 test("004 moves items.photo into item_photos without losing a row", () => {
   const dir = mkdtempSync(join(tmpdir(), "cosas-migrate-"));
@@ -35,7 +40,7 @@ test("004 moves items.photo into item_photos without losing a row", () => {
       [{ item_id: 1, name: "7-0123456789ab.jpg" }],
       "the photo row moved and the empty one stayed empty",
     );
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 9);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 10);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -60,7 +65,42 @@ test("005 adds thanks_to and for_sale to an existing database with safe defaults
     const row = db.prepare("SELECT thanks_to, for_sale FROM items WHERE code = ?").get("2h00000000000001");
     assert.equal(row.thanks_to, "", "existing rows have no one to thank");
     assert.equal(row.for_sale, 0, "existing rows are not on offer");
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 9);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 10);
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("010 gives existing photos a 1-based position without changing their order", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cosas-migrate-"));
+  const path = join(dir, "old.db");
+  try {
+    const old = new DatabaseSync(path);
+    for (const m of [m1, m2, m3, m4, m5, m6, m7, m8, m9]) m.up(old);
+    old.exec("PRAGMA user_version = 9");
+    old.exec(`INSERT INTO items (code, code_seq, name, category, status, qty_mode, qty, notes, created_at, updated_at)
+              VALUES ('2h00000000000001', 1, 'Viejo', 'monitor', 'available', 'count', 1, '', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`);
+    old.exec(`INSERT INTO items (code, code_seq, name, category, status, qty_mode, qty, notes, created_at, updated_at)
+              VALUES ('2h00000000000002', 2, 'Otro', 'monitor', 'available', 'count', 1, '', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`);
+    old.exec(`INSERT INTO item_photos (id, item_id, name, created_at) VALUES
+              (10, 1, '1-aaaaaaaaaaaa.jpg', '2026-01-01T00:00:00.000Z'),
+              (11, 1, '1-bbbbbbbbbbbb.jpg', '2026-01-02T00:00:00.000Z'),
+              (20, 2, '2-cccccccccccc.jpg', '2026-01-03T00:00:00.000Z')`);
+    old.close();
+
+    const db = openDb(path);
+    const photos = db.prepare("SELECT id, item_id, position FROM item_photos ORDER BY item_id, position").all();
+    assert.deepEqual(
+      photos.map((p) => ({ ...p })),
+      [
+        { id: 10, item_id: 1, position: 1 },
+        { id: 11, item_id: 1, position: 2 },
+        { id: 20, item_id: 2, position: 1 },
+      ],
+      "each item starts at 1 and keeps its old insertion order",
+    );
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 10);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -87,7 +127,7 @@ test("006 adds an empty api_tokens table without touching items", () => {
     );
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM api_tokens").get().n, 0, "no tokens are invented");
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM items").get().n, 1, "existing items survive");
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 9);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 10);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

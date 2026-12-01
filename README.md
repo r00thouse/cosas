@@ -15,7 +15,8 @@ Barebones inventory for a hacklab / hackerspace.
 - Add from a phone: `/add` opens the camera, scans a printed sticker, and drops you on
   the register form. Typing the code is always available.
 - Up to 8 photos per item (files next to the database, only names in the DB), with an
-  optional crop step after picking one.
+  optional crop step after picking one, drag-free reordering (the first is the main
+  photo), and an optional main-photo thumbnail in the list.
 - Responsive from a 390 px phone up, installable as a PWA, works offline for the shell.
 - Two languages: en, es.
 - A JSON API at `/api/v1` with admin-created tokens (`read`, `write`, or `kiosk` for

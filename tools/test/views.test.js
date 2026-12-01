@@ -49,6 +49,49 @@ test("a photo whose file is missing offers an in-place replace form (§8.8)", ()
   const inputs = html.match(/<input[^>]*type="file"[^>]*>/g) || [];
   assert.equal(inputs.length, 3, "camera + files on the add form, one on replace");
 });
+test("the first photo is marked main and every tile has arrow/main forms (§8.8)", () => {
+  const html = String(photoPanel(ctx(), {}, "AAAA000000000001", [{ id: 4 }, { id: 5 }, { id: 6 }]));
+  const tiles = html.split("<li ").slice(1);
+  assert.equal(tiles.length, 3);
+  assert.match(tiles[0], /class="photo-main"/);
+  assert.match(tiles[0], /Foto principal/);
+  assert.doesNotMatch(tiles[0], /name="dir" value="left"/, "the first photo cannot move left");
+  assert.match(tiles[0], /name="dir" value="right"/);
+  assert.match(tiles[1], /name="dir" value="left"/);
+  assert.match(tiles[1], /name="dir" value="right"/);
+  assert.match(tiles[1], /name="dir" value="main"/);
+  assert.match(tiles[2], /name="dir" value="left"/);
+  assert.doesNotMatch(tiles[2], /name="dir" value="right"/, "the last photo cannot move right");
+  assert.match(tiles[2], /Hacer principal/);
+  assert.equal((html.match(/action="\/r\/aaaa000000000001\/photo\/\d+\/move"/g) || []).length, 6);
+});
+
+test("the list can show each item's main photo with a placeholder when there is none (§8.4)", () => {
+  const rows = [
+    { id: 1, code: "AAAA000000000001", name: "Con foto", category: "cable", status: "available", location: "", qty: 1 },
+    { id: 2, code: "AAAA000000000002", name: "Sin foto", category: "cable", status: "available", location: "", qty: 1 },
+  ];
+  const filters = { q: "mesa", category: "cable", status: "available" };
+  const thumbs = new Map([[1, { id: 4, missing: false }], [2, { id: 5, missing: true }]]);
+  const html = String(listPage(ctx(), { rows, total: 2, page: 1, pages: 1, filters, photoThumbs: thumbs, showPhotos: true }));
+
+  assert.match(html, /<img class="list-thumb" src="\/photo\/aaaa000000000001\/4" alt="" loading="lazy">/);
+  assert.match(html, /class="list-thumb list-thumb-empty" role="img" aria-label="Sin foto"/, "a missing file gets the placeholder");
+  assert.match(html, /href="\/\?q=mesa&amp;category=cable&amp;status=available&amp;photos=0"/, "toggle keeps the filters");
+  assert.match(html, /Ocultar fotos/);
+
+  const plain = String(listPage(ctx(), { rows, total: 2, page: 1, pages: 1, filters: {} }));
+  assert.doesNotMatch(plain, /list-thumb/);
+  assert.match(plain, /photos=1"/);
+  assert.match(plain, /Mostrar fotos/);
+
+  const anon = String(listPage({ ...ctx(), session: null, member: false, admin: false, csrf: "" }, {
+    rows, total: 2, page: 1, pages: 1, filters: {}, photoThumbs: thumbs, showPhotos: true,
+  }));
+  assert.doesNotMatch(anon, /list-photos-toggle/, "anonymous readers cannot fetch photo bytes");
+  assert.doesNotMatch(anon, /list-thumb/, "and the server never sends them a thumb");
+});
+
 test("the list marks items available for sale with a price-tag icon (§8.4)", () => {
   const rows = [
     { id: 1, code: "AAAA000000000001", name: "En venta", category: "cable", status: "available", location: "", qty: 1, for_sale: 1 },

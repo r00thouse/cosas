@@ -384,9 +384,11 @@ CREATE TABLE item_photos (
   id         INTEGER PRIMARY KEY,
   item_id    INTEGER NOT NULL REFERENCES items(id),
   name       TEXT    NOT NULL UNIQUE,             -- file name in PHOTO_DIR
+  position   INTEGER NOT NULL DEFAULT 0,          -- 1-based display order (§8.8)
   created_at TEXT    NOT NULL
 );
 CREATE INDEX item_photos_item ON item_photos (item_id, id);
+CREATE INDEX item_photos_position ON item_photos (item_id, position, id);
 CREATE INDEX idx_items_category  ON items (category);
 CREATE INDEX idx_items_status    ON items (status);
 CREATE INDEX idx_items_location  ON items (location);
@@ -500,8 +502,11 @@ history; the id says *who* it was.
 `003_photo.js` added a single `items.photo` column (§8.8); `004_item_photos.js`
 replaces it with the `item_photos` table — it creates the table, copies every existing
 file name into it, and drops the column, so an upgraded database keeps its images and
-the order of the copied rows is the row id. The bytes are never in the DB — only file
-names are.
+the order of the copied rows is the row id. `010_photo_position.js` adds the
+`position` column, backfills every item's existing rows from 1 in their old id order,
+and adds the `(item_id, position, id)` index, so an upgraded database opens with the
+same photo order and supports reordering (§8.8). The bytes are never in the DB — only
+file names are.
 
 `db/migrations/002_*.js` and up as needed. `db/migrations/index.js` imports each
 module and exports `[{ version: 1, up }, …]` sorted by version (no directory
@@ -758,6 +763,7 @@ a redirect. All HTML responses are `text/html; charset=utf-8`.
 | 22 | `POST /r/:code/photo/:photo/delete` | member | Delete one photo and its file (§8.8). 404 for a photo id that is not this item's. 302 with `?flash=photo_removed`. |
 | 22a | `POST /r/:code/photo/:photo/replace` | member | Replace the file behind one existing photo row, keeping its id and position (§8.8 recovery). Takes exactly one `photo` file part or `photo_data` field: 404 for a photo id that is not this item's, 422 `err.bad_photo` for no/invalid image, 422 `err.photo_replace_one` when more than one is sent. 302 with `?flash=photo_replaced`. |
 | 22b | `GET /photo/:code/:photo` | member | The bytes of one photo with its real `Content-Type`, `cache-control: private, max-age=300`. 404 when that photo does not exist. |
+| 22c | `POST /r/:code/photo/:photo/move` | member | Reorder one photo (§8.8): `dir=left` swaps it with the previous photo, `dir=right` with the next, `dir=main` puts it first (the list's main photo). A move beyond either edge is a 302 no-op, not an error; a foreign photo id is 404, an unknown `dir` is 422 `err.bad_move`. Successful moves audit `photo_move` with 1-based old → new position and 302 with `?flash=photo_moved`. |
 | 23 | `GET /manifest.webmanifest` | anon | The PWA manifest (§8.10), `application/manifest+json`, `cache-control: no-cache`. |
 | 24 | `GET /sw.js` | anon | The service worker (§8.10) at the origin root so its scope is `/`, `text/javascript; charset=utf-8`, `cache-control: no-cache`. |
 | 25 | `POST /r/:code/lease` | **user** | Start a loan (§8.14). `borrower` (defaults to the session name), `hours` from a preset radio or `hours_custom`, `qty`. 302 `?flash=leased` or `?lease_err=<reason>`. `user` is the one route where a non-admin role may write: lending is not editing. |
@@ -882,6 +888,19 @@ Cost per page is one `photoNamesByItem()` query and one `readdir` of the photo
 dir (`filesOnDisk()`), then a set lookup per row — never a `stat` per photo.
 Anonymous visitors get the plain list: they cannot fix anything.
 
+**Main photo in the list (optional).** Signed-in readers get a `[Show photos]` /
+`[Hide photos]` toggle under the filters. The choice is remembered in the
+`list_photos` cookie (`1`/`0`, one year, not `httpOnly` so the toggle is a plain
+link) and can also be set explicitly with `?photos=1|0`, which wins for that request
+and refreshes the cookie. The toggle link keeps `q`, `category` and `status`, but
+drops `page` because the list's height changes. When on, the name cell starts with a
+fixed **2.5 rem** square: the item's main photo (first by `position`) as a
+`loading="lazy"` image, or a neutral picture placeholder when the item has no photo
+or its file is gone. The fixed size (not `aspect-ratio`) keeps rows even on
+Chromium 83, and because the image and the name share one `<a>`, the phone card's
+stretched link still covers the whole row. Anonymous visitors never get the toggle
+or a photo URL: `GET /photo` needs a session, so there is nothing to show them.
+
 **For-sale mark.** A row whose item has `for_sale = 1` also carries a small
 price-tag icon next to its name (`sale-icon`, labelled `item.for_sale`). It is a
 plain column on the row already loaded, so it costs no extra query and shows on
@@ -992,9 +1011,11 @@ so the panel stays a grid and the export stays small, not for storage reasons.
 - **Storage.** Bytes are files on disk in `PHOTO_DIR` (default
   `dirname(DB_PATH)/photos`; `compose.yaml` overrides it to `/photos`, its own bind
   mount), named `<item_id>-<12 hex>.<ext>` with mode `0600`. The `item_photos` table
-  stores only the file name (`name TEXT NOT NULL UNIQUE`); rows come back in
-  insertion order, which is the display order. No image library, no thumbnails, no
-  EXIF stripping — the server only sniffs magic bytes.
+  stores only the file name (`name TEXT NOT NULL UNIQUE`) and `position`, a 1-based
+  display order within the item; every read is `ORDER BY position, id`, so the first
+  row is the **main photo**. A new photo gets `MAX(position) + 1`, and a reorder
+  rewrites the whole item's positions contiguously from 1. No image library, no
+  thumbnails, no EXIF stripping — the server only sniffs magic bytes.
 - **Accepted input.** `image/jpeg`, `image/png`, `image/webp`, detected from the
   bytes (never from the filename or the `Content-Type`), up to **8 MB** each.
   Anything else → 422 `err.bad_photo`; over the size cap → 413 `err.photo_too_big`;
@@ -1054,6 +1075,15 @@ so the panel stays a grid and the export stays small, not for storage reasons.
   (`Photo files missing (n of m)`), so an admin can see how many still need a file.
   The add-photo form is separate: it appends a row, while replace only restores the
   bytes behind an existing one.
+- **Order is explicit, and the first photo is the main one.** The item panel marks
+  the first tile `photo-main` with a "Main photo" pill and gives every tile plain-form
+  controls: `←`, `→`, and "Make main" (`POST /r/:code/photo/:photo/move` with
+  `dir=left|right|main`). No drag-and-drop is needed, so reordering works with
+  JavaScript off and on a phone; the arrows at the two ends are simply absent, and an
+  out-of-range `dir` is refused without touching the database. `store.movePhoto()`
+  rewrites every position on that item inside one transaction, bumps `updated_at`,
+  and audits `photo_move` (photo name, old → new position). The list's main-photo
+  option (§8.4) reads the same first row, so a reorder changes both views at once.
 - **Paths are absolute.** `loadConfig()` resolves `DB_PATH` and `PHOTO_DIR`, and boot
   logs them as `storage` (`{db, photos}`) before anything else, so the log names the
   real directories instead of a value that only means something relative to the
@@ -1066,7 +1096,8 @@ so the panel stays a grid and the export stays small, not for storage reasons.
   creating the item, which is what the phone "Add" flow needs: scan the sticker, take
   the label photo, take the front photo, save — one form, one round trip. The item
   page (§8.3) has a photo panel: a grid of square thumbnails
-  (each linked to the full-size bytes, each with its own `[Delete photo]` form), then
+  (each linked to the full-size bytes, each with its own `[Delete photo]` form and
+  the reorder controls above), the first tile carrying the main-photo pill, then
   `[Take or choose a photo]` / `[Add another photo]`, `[Upload]`, and a local preview
   via `[data-photo-preview]`. A photo whose file is gone keeps its tile but shows
   `[Replace photo]` instead of a broken image (§8.8 recovery). Deleting one photo
@@ -1488,8 +1519,9 @@ API, no new migration.
 | `qty` | old → new qty, or the `delta` when there was no old row |
 | `delete`, `restore` | status, qty, location, category from `before` |
 | `rebind` | old code → new code, both pretty-printed |
-| `photo_add`, `photo_remove` | the photo name |
+| `photo_add`, `photo_remove` | the photo name (`photo_add` also stores the new position) |
 | `photo_replace` | the old → new photo name |
+| `photo_move` | the photo name and its old → new 1-based position |
 | `lease`, `lease_return` | borrower, qty, due time and channel (lease) or borrower and qty (return) |
 
 - Empty inputs mean "unchanged"; the action filter is applied in SQL, not by
@@ -1542,7 +1574,8 @@ item.name, item.category, item.model, item.serial, item.location, item.status,
 item.held_by, item.thanks_to, item.for_sale, item.for_sale_yes, item.qty, item.notes,
 item.created, item.updated, item.photo, item.leaseable, item.leaseable_yes
 photo.none, photo.add, photo.add_more, photo.delete, photo.missing, photo.replace,
-photo.upload, photo.hint
+photo.upload, photo.hint, photo.main, photo.make_main, photo.move_left,
+photo.move_right
 crop.rotate, crop.whole, crop.apply, crop.cancel
 item.status.available, item.status.in_use, item.status.broken, item.status.missing
 form.field_required, form.register, form.save, form.cancel, form.notes_placeholder,
@@ -1553,18 +1586,20 @@ form.category_placeholder
 action.edit, action.set_status, action.qty_plus, action.qty_minus, action.qty_set,
 action.rebind, action.rebind_confirm, action.rebind_new_code, action.delete,
 action.delete_confirm, action.restore, action.new_with_new_code, action.photo_saved,
-action.photo_removed, action.photo_replaced
+action.photo_removed, action.photo_replaced, action.photo_moved
 list.title, list.search_placeholder, list.filter_category, list.filter_status,
 list.filter_all, list.clean, list.empty, list.empty_member, list.empty_public,
 list.range, list.prev,
-list.next, list.scan_hint, list.anon_title, list.anon_detail
+list.next, list.scan_hint, list.anon_title, list.anon_detail,
+list.photo_placeholder, list.show_photos, list.hide_photos
 bulk.title, bulk.hint, bulk.unchanged, bulk.select_all, bulk.pick, bulk.sale_yes,
 bulk.sale_no, bulk.apply, bulk.none, bulk.no_fields, bulk.done
 codes.title, codes.count, codes.generate, codes.view, codes.print, codes.new_sheet,
 codes.download_svg, codes.download_sticker, codes.sticker_text
 err.csrf, err.rate_limited, err.code_taken, err.code_invalid, err.field_required,
 err.qty_range, err.not_found, err.range, err.forbidden, err.internal,
-err.bad_photo, err.photo_replace_one, err.photo_too_big, err.photo_limit
+err.bad_photo, err.photo_replace_one, err.photo_too_big, err.photo_limit,
+err.bad_move
 tokens.title, tokens.intro, tokens.auth_hint, tokens.docs, tokens.create,
 tokens.name, tokens.name_hint, tokens.scope, tokens.scope_read,
 tokens.scope_write, tokens.create_submit, tokens.created, tokens.created_hint,
@@ -1589,10 +1624,12 @@ audit.title, audit.intro, audit.search, audit.filter_action, audit.filter_all,
 audit.empty, audit.col_when, audit.col_item, audit.col_state, audit.col_action,
 audit.col_actor, audit.col_details, audit.pager, audit.deleted, audit.history,
 audit.history_intro, audit.no_history, audit.yes, audit.no, audit.empty_value,
-audit.no_changes, audit.photo, audit.sticker, audit.action.register,
+audit.no_changes, audit.photo, audit.sticker, audit.position,
+audit.action.register,
 audit.action.update, audit.action.bulk_update, audit.action.status,
 audit.action.qty, audit.action.photo_add, audit.action.photo_replace,
-audit.action.photo_remove, audit.action.delete, audit.action.restore,
+audit.action.photo_remove, audit.action.photo_move, audit.action.delete,
+audit.action.restore,
 audit.action.rebind, audit.action.lease, audit.action.lease_return
 
 footer.made_by
@@ -1664,7 +1701,7 @@ and the request id.
 ## 9.6 URL scheme quick reference
 
 ```
-/                         list (q, category, status, page)
+/                         list (q, category, status, page, photos=1|0)
 /login                    start OIDC (next=)
 /oidc/callback            OIDC callback
 /logout                   POST only
@@ -1673,6 +1710,7 @@ and the request id.
 /r/:code/photo            POST, attach one more photo
 /r/:code/photo/:id/delete POST, delete one photo
 /r/:code/photo/:id/replace POST, replace a missing photo's file (same id)
+/r/:code/photo/:id/move    POST, reorder one photo (dir=left|right|main, §8.8)
 /add                      phone add page (camera scanner, ?code= redirect)
 /items/new                POST, create item with a fresh code
 /codes                    print sheet (?n=)

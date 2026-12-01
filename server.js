@@ -45,7 +45,7 @@ const MIME = {
   ".ico": "image/x-icon",
   ".webmanifest": "application/manifest+json",
 };
-const COOKIE = { session: "session", tx: "oidc_tx", lang: "lang" };
+const COOKIE = { session: "session", tx: "oidc_tx", lang: "lang", photos: "list_photos" };
 const SESSION_TTL_S = 8 * 60 * 60;
 const TX_TTL_S = 10 * 60;
 const PAGE_SIZE = 50;
@@ -143,7 +143,8 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     });
     res.end(req.method === "HEAD" ? undefined : buf);
   }
-  const sendHtml = (req, res, status, doc) => send(req, res, status, String(doc), { "cache-control": "no-store" });
+  const sendHtml = (req, res, status, doc, headers = {}) =>
+    send(req, res, status, String(doc), { "cache-control": "no-store", ...headers });
   const sendJson = (req, res, status, obj) =>
     send(req, res, status, JSON.stringify(obj), { "content-type": "application/json", "cache-control": "no-store" });
 
@@ -301,6 +302,7 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     if (f === "photo") return "action.photo_saved";
     if (f === "photo_removed") return "action.photo_removed";
     if (f === "photo_replaced") return "action.photo_replaced";
+    if (f === "photo_moved") return "action.photo_moved";
     if (f === "leased") return "lease.started_flash";
     if (f === "returned") return "lease.returned_flash";
     if (f === "lease_denied") return "lease.not_allowed";
@@ -445,25 +447,29 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
   }
 
   /**
-   * Per-item photo trouble for the list (§8.4), signed-in readers only: no photos
-   * at all, or rows whose files are gone. One directory read for the whole page,
-   * never a stat per item; an entry exists only when there is something to warn
-   * about, so the template can skip the common case.
+   * Per-item photo state for the list (§8.4), signed-in readers only: the warning
+   * map (no photos at all, or rows whose files are gone) and the main-photo map
+   * (first photo in display order, plus whether its file is on disk). One directory
+   * read for the whole page, never a stat per item.
    */
-  async function listPhotoWarnings(rows) {
+  async function listPhotoState(rows) {
     const namesByItem = store.photoNamesByItem();
+    const heads = store.photoHeads();
     const disk = await filesOnDisk(cfg.photoDir);
-    const out = new Map();
+    const warnings = new Map();
+    const thumbs = new Map();
     for (const row of rows) {
       const names = namesByItem.get(row.id) || [];
       if (!names.length) {
-        out.set(row.id, { total: 0, missing: 0 });
-        continue;
+        warnings.set(row.id, { total: 0, missing: 0 });
+      } else {
+        const missing = names.filter((n) => !disk.has(n)).length;
+        if (missing) warnings.set(row.id, { total: names.length, missing });
       }
-      const missing = names.filter((n) => !disk.has(n)).length;
-      if (missing) out.set(row.id, { total: names.length, missing });
+      const head = heads.get(row.id);
+      if (head) thumbs.set(row.id, { id: head.id, missing: !disk.has(head.name) });
     }
-    return out;
+    return { warnings, thumbs };
   }
 
   async function handleList(req, res, session, url) {
@@ -477,7 +483,15 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     const total = store.countFiltered(opts);
     const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
     const rows = store.listLive({ ...opts, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE });
-    const photoWarnings = session ? await listPhotoWarnings(rows) : null;
+    // §8.4: "photos" is a real option, remembered in a cookie. Default on for
+    // signed-in readers; anonymous visitors cannot fetch the bytes at all.
+    const photoParam = url.searchParams.get("photos");
+    const photoChoice = photoParam === "1" || photoParam === "0" ? photoParam : null;
+    const showPhotos = Boolean(session) && (photoChoice ? photoChoice === "1" : cookie(req, COOKIE.photos) !== "0");
+    const photoState = session ? await listPhotoState(rows) : null;
+    const headers = photoChoice
+      ? { "set-cookie": setCookie(COOKIE.photos, photoChoice, { maxAge: 31536000, httpOnly: false }) }
+      : {};
     const bulk = url.searchParams.get("bulk") || "";
     const flash =
       bulk === "none"
@@ -487,7 +501,23 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
           : /^\d+$/.test(bulk)
             ? { key: "bulk.done", count: Number(bulk) }
             : null;
-    sendHtml(req, res, 200, V.listPage(c, { rows, total, page, pages, filters: { q, category, status }, photoWarnings, flash }));
+    sendHtml(
+      req,
+      res,
+      200,
+      V.listPage(c, {
+        rows,
+        total,
+        page,
+        pages,
+        filters: { q, category, status },
+        photoWarnings: photoState ? photoState.warnings : null,
+        photoThumbs: photoState ? photoState.thumbs : null,
+        showPhotos,
+        flash,
+      }),
+      headers,
+    );
   }
 
   function handleScan(req, res, session, url, codeParam) {
@@ -599,6 +629,30 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     await removePhoto(cfg.photoDir, row.name);
     log("info", "item.photo_remove", { code: item.code, actor: session.sub });
     redirect(res, `${home}?flash=photo_removed`);
+  }
+
+  /**
+   * `POST /r/:code/photo/:photo/move` (§8.8): reorder one photo. `dir=left|right`
+   * swaps it with its neighbour; `dir=main` puts it first, which is also the photo
+   * the main list shows. A move at the edge is a no-op, not an error.
+   */
+  function postPhotoMove(req, res, session, { code: codeParam, photo: photoParam, form }) {
+    const { item } = boundOr410(codeParam);
+    const home = `/r/${item.code.toLowerCase()}`;
+    const dir = String(form.dir || "");
+    if (!["left", "right", "main"].includes(dir)) throw new HttpError(422, "err.bad_move");
+    const moved = store.movePhoto(item.id, Number(photoParam), item.code, dir, session.sub);
+    if (!moved) throw new HttpError(404, "err.not_found");
+    if (moved.moved) {
+      log("info", "item.photo_move", {
+        code: item.code,
+        photo: moved.photo.id,
+        from: moved.from + 1,
+        to: moved.to + 1,
+        actor: session.sub,
+      });
+    }
+    redirect(res, `${home}?flash=photo_moved`);
   }
 
   /**
@@ -1043,6 +1097,7 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     ["POST", "/r/:code/qty", postQty, "member"],
     ["POST", "/r/:code/photo", postPhoto, "member"],
     ["POST", "/r/:code/photo/:photo/replace", postPhotoReplace, "member"],
+    ["POST", "/r/:code/photo/:photo/move", postPhotoMove, "member"],
     ["POST", "/r/:code/photo/:photo/delete", postPhotoDelete, "member"],
     ["POST", "/r/:code/rebind", postRebind, "member"],
     ["POST", "/r/:code/lease", postLease, "user"],
