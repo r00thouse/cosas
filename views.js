@@ -2,7 +2,7 @@
 // the only raw() calls build chrome from other templates (layouts, fragments).
 import { html, raw, esc } from "./html.js";
 import { pretty as prettyCode, stickerLines } from "./code.js";
-import { STATUSES, QTY_MODES } from "./store.js";
+import { STATUSES, QTY_MODES, AUDIT_ACTIONS } from "./store.js";
 import { MAX_PHOTOS } from "./photos.js";
 import { qrMatrix, matrixToSvg } from "./qrcode.js";
 
@@ -29,7 +29,7 @@ function cropTemplate(c) {
 </template>`;
 }
 
-const NAV_SECTION = { list: "home", item: "home", gone: "home", taken: "home", add: "add", register: "add", codes: "codes", tokens: "tokens", leases: "leases" };
+const NAV_SECTION = { list: "home", item: "home", gone: "home", taken: "home", add: "add", register: "add", codes: "codes", tokens: "tokens", leases: "leases", audit: "audit" };
 
 export function pageCtx(t, lang, session) {
   return { t, lang, session, member: Boolean(session) };
@@ -63,7 +63,7 @@ ${cropper ? raw(`<link rel="stylesheet" href="${asset("/vendor/cropper.css")}">`
   <nav class="nav-main">
     ${admin ? html`<a class="nav-add" href="/add"${current("add")}>${t("nav.add")}</a>` : raw("")}
     <a href="/"${current("home")}>${t("nav.home")}</a>
-    ${admin ? html`<a href="/codes"${current("codes")}>${t("nav.print")}</a><a href="/export.csv">${t("nav.export")}</a><a href="/leases"${current("leases")}>${t("nav.leases")}${c.overdueLeases ? html` <span class="badge bad">${c.overdueLeases}</span>` : raw("")}</a><a href="/admin/tokens"${current("tokens")}>${t("nav.tokens")}</a>` : raw("")}
+    ${admin ? html`<a href="/codes"${current("codes")}>${t("nav.print")}</a><a href="/export.csv">${t("nav.export")}</a><a href="/leases"${current("leases")}>${t("nav.leases")}${c.overdueLeases ? html` <span class="badge bad">${c.overdueLeases}</span>` : raw("")}</a><a href="/audit"${current("audit")}>${t("nav.audit")}</a><a href="/admin/tokens"${current("tokens")}>${t("nav.tokens")}</a>` : raw("")}
   </nav>
   <nav class="nav-account">
     ${member
@@ -238,7 +238,7 @@ export const paddedCode = (input) => {
 
 // ------------------------------------------------- public view / action sheet (§8.3)
 
-export function itemPage(c, { code, item, photos = [], missingPhotoIds = new Set(), flash, errors, editing, confirm, leases = [], leaseHistory = [], leaseError = null }) {
+export function itemPage(c, { code, item, photos = [], missingPhotoIds = new Set(), flash, errors, editing, confirm, leases = [], leaseHistory = [], leaseError = null, audit = [] }) {
   const { t, admin } = c;
   const publicPart = html`
 <h1>${item.name || item.category || prettyCode(code)}</h1>
@@ -301,7 +301,7 @@ ${stickerPanel(c, code)}`;
     title: item.name || prettyCode(code),
     page: "item",
     cropper: Boolean(c.admin),
-    body: html`${publicPart}${leasePart}${memberPart}`,
+    body: html`${publicPart}${leasePart}${memberPart}${admin ? auditPanel(c, audit) : raw("")}`,
   });
 }
 
@@ -378,6 +378,208 @@ export function fmtDate(lang, iso) {
   } catch {
     return iso;
   }
+}
+
+// ------------------------------------------------------------ audit (§8.16)
+
+const AUDIT_FIELD_KEYS = {
+  name: "item.name",
+  category: "item.category",
+  model: "item.model",
+  serial: "item.serial",
+  location: "item.location",
+  status: "item.status",
+  held_by: "item.held_by",
+  thanks_to: "item.thanks_to",
+  for_sale: "item.for_sale",
+  leaseable: "item.leaseable",
+  qty_mode: "form.qty_mode",
+  qty: "item.qty",
+  notes: "item.notes",
+  code: "audit.sticker",
+};
+
+function auditActionLabel(c, action) {
+  return AUDIT_ACTIONS.includes(action) ? c.t(`audit.action.${action}`) : action;
+}
+
+/** Snapshots are JSON text written by the store; a corrupt row must not break a page. */
+function auditJson(text) {
+  if (!text) return null;
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === "object" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function auditFieldLabel(c, key) {
+  return AUDIT_FIELD_KEYS[key] ? c.t(AUDIT_FIELD_KEYS[key]) : key;
+}
+
+function auditValue(c, key, value) {
+  if (value === null || value === undefined || value === "") {
+    return html`<span class="hint">${c.t("audit.empty_value")}</span>`;
+  }
+  if (key === "status" && STATUSES.includes(value)) {
+    return html`<span class="badge ${value}">${c.t(`item.status.${value}`)}</span>`;
+  }
+  if (key === "qty_mode" && QTY_MODES.includes(value)) return c.t(`form.qty_mode.${value}`);
+  if (key === "for_sale" || key === "leaseable") return c.t(Number(value) === 1 ? "audit.yes" : "audit.no");
+  if (key === "code") return prettyCode(String(value));
+  if (key === "due_at") return fmtDate(c.lang, value);
+  if (key === "delta") return `${Number(value) > 0 ? "+" : ""}${value}`;
+  return String(value);
+}
+
+/** One field list; with a before snapshot the values read as old → new. */
+function auditDiff(c, before, after, keys) {
+  const rows = [];
+  for (const key of keys) {
+    const oldValue = before ? before[key] : undefined;
+    const newValue = after ? after[key] : undefined;
+    if (before && after && String(oldValue) === String(newValue)) continue;
+    if (!before && newValue === undefined) continue;
+    if (!after && oldValue === undefined) continue;
+    rows.push(html`<li><span class="audit-field">${auditFieldLabel(c, key)}</span> ${before
+      ? html`<span class="audit-old">${auditValue(c, key, oldValue)}</span> <span aria-hidden="true">→</span> `
+      : raw("")}<span class="audit-new">${auditValue(c, key, newValue)}</span></li>`);
+  }
+  return rows.length ? html`<ul class="audit-diff">${rows}</ul>` : html`<span class="hint">${c.t("audit.no_changes")}</span>`;
+}
+
+function auditChannel(c, channel) {
+  return c.t(`leases.channel_${channel === "web" || channel === "kiosk" ? channel : "api"}`);
+}
+
+/** The change itself, per action, from the two JSON snapshots. */
+function auditDetails(c, row) {
+  const { t } = c;
+  const before = auditJson(row.before);
+  const after = auditJson(row.after);
+  switch (row.action) {
+    case "update":
+    case "bulk_update":
+      return auditDiff(c, before, after, Object.keys(after || {}));
+    case "register":
+      return auditDiff(c, null, after, ["category", "location", "status", "qty", "for_sale", "leaseable", "notes"]);
+    case "status":
+      return auditDiff(c, before, after, ["status"]);
+    case "qty":
+      return auditDiff(c, before, after, after && after.qty !== undefined ? ["qty"] : ["delta"]);
+    case "delete":
+    case "restore":
+      return auditDiff(c, before, null, ["status", "qty", "location", "category"]);
+    case "rebind": {
+      const from = (before && before.code) || row.code;
+      const to = (after && after.code) || "";
+      return html`<span class="audit-field">${t("audit.sticker")}</span> <span class="audit-old">${prettyCode(from)}</span> <span aria-hidden="true">→</span> <span class="audit-new">${prettyCode(to)}</span>`;
+    }
+    case "photo_add":
+    case "photo_replace":
+    case "photo_remove":
+      return html`<span class="audit-field">${t("audit.photo")}</span> ${(after && after.name) || (before && before.name) || ""}`;
+    case "lease":
+      return html`<ul class="audit-diff">
+<li><span class="audit-field">${t("leases.col_borrower")}</span> ${after && after.borrower}</li>
+<li><span class="audit-field">${t("leases.col_qty")}</span> ${after && after.qty}</li>
+<li><span class="audit-field">${t("leases.col_due")}</span> ${fmtDate(c.lang, after && after.due_at)}</li>
+<li><span class="audit-field">${t("leases.col_channel")}</span> ${auditChannel(c, after && after.channel)}</li>
+</ul>`;
+    case "lease_return":
+      return html`<ul class="audit-diff">
+<li><span class="audit-field">${t("leases.col_borrower")}</span> ${before && before.borrower}</li>
+<li><span class="audit-field">${t("leases.col_qty")}</span> ${before && before.qty}</li>
+</ul>`;
+    default:
+      return raw("");
+  }
+}
+
+function auditItemCell(c, row) {
+  const code = row.item_code || row.code;
+  const label = row.item_name || prettyCode(code);
+  return html`<a href="/r/${String(code).toLowerCase()}">${label}</a><span class="audit-code">${prettyCode(code)}</span>`;
+}
+
+function auditState(c, row) {
+  if (row.item_id === null || row.item_id === undefined) return html`<span class="hint">${c.t("audit.empty_value")}</span>`;
+  if (row.item_deleted_at) return html`<span class="badge bad">${c.t("audit.deleted")}</span>`;
+  const status = row.item_status;
+  const badge = STATUSES.includes(status) ? html`<span class="badge ${status}">${c.t(`item.status.${status}`)}</span>` : raw("");
+  return html`${badge}${Number(row.item_qty) !== 1 ? html` <span class="hint">×${row.item_qty}</span>` : raw("")}${row.item_location ? html`<span class="audit-where">${row.item_location}</span>` : raw("")}`;
+}
+
+/** §8.3: the item page's own audit strip, newest first. */
+export function auditPanel(c, rows = []) {
+  const { t } = c;
+  return html`<section class="panel audit-panel">
+<h2>${t("audit.history")}</h2>
+<p class="hint">${t("audit.history_intro")}</p>
+${rows.length
+  ? html`<ol class="audit-list">${rows.map((row) => html`<li>
+<span class="audit-when"><time datetime="${row.at}">${fmtDate(c.lang, row.at)}</time> · <strong>${auditActionLabel(c, row.action)}</strong> · ${row.actor_name || row.actor}</span>
+${auditDetails(c, row)}
+</li>`)}</ol>`
+  : html`<p class="hint">${t("audit.no_history")}</p>`}
+</section>`;
+}
+
+/** §8.16: the admin audit log, every change newest first. */
+export function auditPage(c) {
+  const { t } = c;
+  const rows = c.auditRows || [];
+  const q = c.auditQuery || "";
+  const action = c.auditAction || "";
+  const page = c.auditPage || 1;
+  const pages = c.auditPages || 1;
+  const link = (wantAction, wantQ, wantPage) => {
+    const u = new URLSearchParams();
+    if (wantAction) u.set("action", wantAction);
+    if (wantQ) u.set("q", wantQ);
+    if (wantPage > 1) u.set("page", String(wantPage));
+    const s = u.toString();
+    return s ? `/audit?${s}` : "/audit";
+  };
+  const table = rows.length
+    ? html`<table class="list audit">
+<thead><tr>
+  <th>${t("audit.col_when")}</th><th>${t("audit.col_item")}</th><th>${t("audit.col_state")}</th>
+  <th>${t("audit.col_action")}</th><th>${t("audit.col_actor")}</th><th>${t("audit.col_details")}</th>
+</tr></thead>
+<tbody>${rows.map((row) => html`<tr>
+  <td data-label="${t("audit.col_when")}"><time datetime="${row.at}">${fmtDate(c.lang, row.at)}</time></td>
+  <td data-label="${t("audit.col_item")}">${auditItemCell(c, row)}</td>
+  <td data-label="${t("audit.col_state")}">${auditState(c, row)}</td>
+  <td data-label="${t("audit.col_action")}"><span class="audit-action">${auditActionLabel(c, row.action)}</span></td>
+  <td data-label="${t("audit.col_actor")}">${row.actor_name || row.actor}</td>
+  <td data-label="${t("audit.col_details")}">${auditDetails(c, row)}</td>
+</tr>`)}</tbody>
+</table>`
+    : html`<p class="hint">${t("audit.empty")}</p>`;
+  const pager = pages > 1
+    ? html`<div class="pager">
+  ${page > 1 ? html`<a class="button" href="${link(action, q, page - 1)}">${t("list.prev")}</a>` : raw("")}
+  <span>${t("audit.pager", { page, pages })}</span>
+  ${page < pages ? html`<a class="button" href="${link(action, q, page + 1)}">${t("list.next")}</a>` : raw("")}
+</div>`
+    : raw("");
+  const body = html`<h1>${t("audit.title")}</h1>
+<p class="hint">${t("audit.intro")}</p>
+<form class="filters" method="get" action="/audit">
+  <div><label for="audit-q">${t("audit.search")}</label>
+    <input id="audit-q" name="q" type="search" value="${q}"></div>
+  <div><label for="audit-action">${t("audit.filter_action")}</label>
+    <select id="audit-action" name="action"><option value="">${t("audit.filter_all")}</option>${AUDIT_ACTIONS.map(
+      (a) => html`<option value="${a}"${a === action ? raw(" selected") : raw("")}>${auditActionLabel(c, a)}</option>`,
+    )}</select></div>
+  <button class="primary" type="submit">${t("audit.search")}</button>
+  ${q || action ? html`<a class="button" href="/audit">${t("list.clean")}</a>` : raw("")}
+</form>
+${table}
+${pager}`;
+  return layout(c, { title: t("audit.title"), page: "audit", body });
 }
 
 /** The item's photos, missing-file recovery, and its one upload form (§8.8). */

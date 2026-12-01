@@ -38,7 +38,6 @@ so that an implementer can build it without making design decisions of their own
 - Small parts (capacitors, resistors, screws), hand electrical tools, furniture.
 - Multi-tenancy, multiple sites, multiple databases.
 - Any "user profile" pages, avatars, display-name editing in-app.
-- Audit log UI. (`items_audit` exists in the DB as a safety net, see §6.2; no UI.)
 - A "revoked codes" list or history UI. `forgotten_codes` exists only so a revoked
   sticker keeps its 410 page (§6.3); it is never listed anywhere.
 - Second factor / step-up auth beyond what Kanidm enforces.
@@ -399,12 +398,14 @@ CREATE TABLE item_codes (             -- claimed codes = the audit trail of bind
 );
 CREATE INDEX idx_item_codes_item ON item_codes (item_id);
 
-CREATE TABLE items_audit (            -- safety net; no UI in v1
+CREATE TABLE items_audit (            -- one row per change; the UI is §8.16
   id         INTEGER PRIMARY KEY,
   code       TEXT    NOT NULL,        -- code at the time of the event (may be gone)
-  action     TEXT    NOT NULL,        -- 'register' | 'update' | 'delete' | 'restore' | 'rebind' | 'qty'
-  actor      TEXT    NOT NULL,        -- session.sub
-  before     TEXT,                    -- JSON snapshot, NULL for register
+  action     TEXT    NOT NULL,        -- 'register' | 'update' | 'bulk_update' | 'status' |
+                                      -- 'qty' | 'photo_add' | 'photo_replace' | 'photo_remove' |
+                                      -- 'delete' | 'restore' | 'rebind' | 'lease' | 'lease_return'
+  actor      TEXT    NOT NULL,        -- session.sub, or 'token:<id>' for the API
+  before     TEXT,                    -- JSON snapshot, NULL when there was no old row
   after      TEXT,                    -- JSON snapshot, NULL for delete (soft)
   at         TEXT    NOT NULL
 );
@@ -762,6 +763,7 @@ a redirect. All HTML responses are `text/html; charset=utf-8`.
 | 25 | `POST /r/:code/lease` | **user** | Start a loan (§8.14). `borrower` (defaults to the session name), `hours` from a preset radio or `hours_custom`, `qty`. 302 `?flash=leased` or `?lease_err=<reason>`. `user` is the one route where a non-admin role may write: lending is not editing. |
 | 26 | `POST /lease/:id/return` | member | Close a loan (§8.14): sets `returned_at`/`returned_by`/`return_channel`, puts the units back. 302 back with `?flash=returned` or `?lease_err=<reason>`. Near-admin-only: the tablet uses the API with a `kiosk` token. |
 | 27 | `GET /leases` | member | The loan book (§8.14): `state` ∈ open (default) / overdue / closed / all, `q` over borrower, sticker and item name, 50 per page. Filter tabs, a return button per open row, and an overdue count in the header link. |
+| 28 | `GET /audit` | member | The audit log (§8.16): every `items_audit` row, newest first, 50 per page. `q` over sticker, current item name, actor and the JSON snapshots; `action` filters to one action. Each row shows when, the item (current name and code, linked), the item's **state now** (status badge, qty, location, or `deleted`), the action, the actor's display name and the old → new field values. |
 
 There is **no** `/i/<code>` (decision Q30: one path). `/api` is the JSON API
 (§8.12) and its own tree below `/api/v1`; `/admin` holds the admin-only pages
@@ -846,6 +848,11 @@ is a label (`form.qty_mode.*`) that documents intent, not a permission. `POST /r
 absolute `qty` outside 0…100000 → 422 `err.qty_range`;
 both/neither → 422 `err.qty_range`. Toggling the mode is part of the edit form
 (`form.qty_mode.*` keys).
+
+**Admin only**: a bottom **Audit** panel lists the last 20 change
+rows for this item, newest first — action, actor and the old → new values, with the
+same rendering as `/audit` (§8.16). The rows follow `code_history`, so a rebind
+keeps the history of the retired sticker on the item page.
 
 ### 8.4 Filtering / search on `GET /`
 
@@ -1445,6 +1452,58 @@ Out of scope for v1: admin CRUD over members, photos, per-member history,
 reservations and partial returns. The admin token page lists nothing about
 members; the tablet is the only reader.
 
+### 8.16 Audit (`/audit`)
+
+`items_audit` (§6.2) is written by `store.js` alongside every change; this page is
+its reader. Admin only (`member` in the route table), never exposed by the JSON
+API, no new migration.
+
+**`GET /audit`** — newest first (`at DESC, id DESC`), 50 per page.
+
+- `q` (≤100) is a case-insensitive substring over the sticker code, the item's
+  current name, the actor, and the `before`/`after` JSON, so "Shelf 9" or a
+  borrower finds the rows that mention it.
+- `action` is one of the actions below; anything else is ignored. The two filters
+  combine.
+- The page shows a six-column table: **When**, **Item**, **State now**, **Change**,
+  **By**, **Details**. On a phone the table collapses into the usual cards
+  (`data-label` per cell, §8.10).
+- **Item** is the current name (or the pretty code when the item is gone) linked to
+  `/r/<current code>`, plus the pretty code. Rows written under a retired sticker
+  are mapped through `code_history` to the same item, so a rebind leaves one trail.
+- **State now** is read from the joined `items` row, not from the snapshot: the
+  current status badge, `×qty` when it is not 1, the location, or `deleted` when
+  the item is soft-deleted. This is the "state" of the thing, not the state at the
+  time of the change.
+- **By** is `members.display_name` for a member actor, the token name for
+  `token:<id>`, and the raw actor otherwise.
+- **Details** depends on the action and never trusts the JSON blindly (a corrupt
+  snapshot renders nothing rather than breaking the page):
+
+| Action | Details |
+|---|---|
+| `register` | category, location, status, qty, for sale, lendable, notes from `after` |
+| `update`, `bulk_update` | every key in `after` as old → new (values equal in both snapshots are omitted) |
+| `status` | old → new status badges |
+| `qty` | old → new qty, or the `delta` when there was no old row |
+| `delete`, `restore` | status, qty, location, category from `before` |
+| `rebind` | old code → new code, both pretty-printed |
+| `photo_add`, `photo_remove` | the photo name |
+| `photo_replace` | the old → new photo name |
+| `lease`, `lease_return` | borrower, qty, due time and channel (lease) or borrower and qty (return) |
+
+- Empty inputs mean "unchanged"; the action filter is applied in SQL, not by
+  hiding rendered rows. Pagination links keep `q` and `action`.
+
+**The item page** (§8.3) shows the same details for the item's last 20 rows inside
+an **Audit** panel, admin only. Rows match every code the item ever had: the
+current `items.code` plus `code_history` for retired stickers.
+
+`store.listAudit({ q, action, limit, offset, count })` and
+`store.auditOfItem(itemId, limit)` are the read side; the route only parses and
+validates the inputs. There is no write path here: the audit log is append-only
+from the user's point of view.
+
 ---
 
 ## 9. i18n
@@ -1471,7 +1530,7 @@ this list — extend the list first, in the spec, if a page needs a new string):
 ```
 app.title, app.subtitle
 nav.home, nav.print, nav.login, nav.logout, nav.ui_lang, nav.export, nav.add,
-nav.tokens, nav.leases
+nav.tokens, nav.leases, nav.audit
 auth.login_cta, auth.must_login, auth.must_login_detail, auth.denied,
 auth.callback_error
 scan.public_title, scan.not_found, scan.not_found_detail, scan.revoked,
@@ -1526,6 +1585,15 @@ lease.submit, lease.started_flash, lease.returned_flash, lease.not_allowed,
 lease.not_leaseable, lease.held, lease.held_to, lease.history, lease.returned_to,
 lease.err.not_leaseable, lease.err.no_qty, lease.err.qty_range,
 lease.err.hours_range, lease.err.borrower_required, lease.err.already_returned
+audit.title, audit.intro, audit.search, audit.filter_action, audit.filter_all,
+audit.empty, audit.col_when, audit.col_item, audit.col_state, audit.col_action,
+audit.col_actor, audit.col_details, audit.pager, audit.deleted, audit.history,
+audit.history_intro, audit.no_history, audit.yes, audit.no, audit.empty_value,
+audit.no_changes, audit.photo, audit.sticker, audit.action.register,
+audit.action.update, audit.action.bulk_update, audit.action.status,
+audit.action.qty, audit.action.photo_add, audit.action.photo_replace,
+audit.action.photo_remove, audit.action.delete, audit.action.restore,
+audit.action.rebind, audit.action.lease, audit.action.lease_return
 
 footer.made_by
 ```
@@ -1611,6 +1679,7 @@ and the request id.
 /codes/svg                SVG download of the sheet
 /export.csv               CSV export
 /leases                   admin loan book (?state=open|overdue|closed|all, q)
+/audit                    admin audit log (?q=, action=, page=, §8.16)
 /r/:code/lease            POST, start a loan (any signed-in person, §8.14)
 /lease/:id/return         POST, close a loan (admin on the web, tablet over the API)
 /photo/:code/:id          one photo's bytes (member)
@@ -2025,6 +2094,17 @@ Environment: `./dev.sh` (starts the app with `node --watch` and the mock IdP on
     in again and it works. `GET /api/v1/items/<code>/leases` with an admin session
     still answers `{open, history}`.
 
+36. **Audit (§8.16)**: as an admin edit an item, change its status, add a unit,
+    delete it and restore it. Its page now ends with an **Audit** panel listing
+    those changes newest first, each with the action, `mockadmin` and the old → new
+    values. Open `/audit`: the same rows are there with the item's **current** state
+    (status badge, `×qty`, location) and its current name; search for "Shelf" finds
+    the edit, and choosing **Status changed** leaves only the status row. Delete a
+    second item → its rows stay in `/audit` with a `deleted` badge. Rebind a third
+    item → its item page still shows the rows written under the old sticker and
+    `/audit` links them to the current code. Log in as a member → `/audit` is
+    **403** and the item page has no Audit panel.
+
 ---
 
 ## 13. Build order (for the implementing agent)
@@ -2069,6 +2149,8 @@ app bootable.
 9d. Members (§8.15): `009_members.js`, the upsert in the login callback,
    `store.upsertMember`/`listMembers`, `GET /members`, `member_id` on the loan POST,
    the open-only kiosk read, and the setup QR on the kiosk token page.
+9e. Audit (§8.16): `store.listAudit`/`auditOfItem` (no migration, the table exists),
+   the shared detail renderer, the item-page panel, then `GET /audit`.
 10. Walk §12 top to bottom and fix what fails. Do not "improve" anything outside
     the spec; if something is genuinely missing, add it here as a dated v1.1 item
     first.

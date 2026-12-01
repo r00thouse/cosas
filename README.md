@@ -24,6 +24,8 @@ Barebones inventory for a hacklab / hackerspace.
 - Lending: an admin marks an item *can be lent*; anyone signed in can start a loan from
   their phone, and only the tablet (a `kiosk` token) or an admin marks it returned.
   `/leases` is the admin loan book, with overdue loans badged.
+- Audit: every change is recorded, and `/audit` (admin) lists each one with the
+  item's current state and the old → new values; the item page shows its own history.
 - `docker compose` deployment behind the operator's existing nginx (TLS terminated
   there; the app speaks plain HTTP).
 
@@ -62,7 +64,7 @@ How to test it, layer by layer, is in [`TESTING.md`](TESTING.md).
 | `package.json`, `package-lock.json` | Runtime deps: `qrcode-generator` (server-side sticker SVG) and `jsqr` (camera decoding, served at `/vendor/jsQR.js`) |
 | `tools/mock-idp/` | Dev-only stand-in for Kanidm (PKCE + ES256, same shape) |
 | `tools/gen-codes.js`, `tools/gen-icons.js` | Sticker codes and PWA icons from the CLI (both zero-dep) |
-| `tools/test/` | Unit (`code`, `upload`, `qr`, `tokens`, `leases`) and end-to-end tests (`npm test`, `npm run test:e2e`) |
+| `tools/test/` | Unit (`code`, `upload`, `qr`, `tokens`, `leases`, `audit`) and end-to-end tests (`npm test`, `npm run test:e2e`) |
 
 ## Production
 

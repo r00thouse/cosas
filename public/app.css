@@ -269,6 +269,17 @@ table.list td:first-child a { font-weight: 600; text-decoration: none; }
    is also the count bubble in the header link (§8.14). */
 .badge.bad { color: var(--bad); }
 .badge.busy { color: var(--busy); }
+/* §8.16: audit log and the item's own change list. */
+.audit-code, .audit-where { display: block; color: var(--muted); font-size: 0.8rem; }
+.audit-field { color: var(--muted); }
+.audit-old { color: var(--muted); text-decoration: line-through; }
+.audit-new { font-weight: 600; }
+.audit-diff, .audit-list { list-style: none; margin: 0; padding: 0; }
+.audit-diff li { margin: 0 0 0.15rem; }
+.audit-diff li:last-child { margin-bottom: 0; }
+.audit-list > li { border-top: 1px solid var(--line); padding: 0.5rem 0; }
+.audit-list > li:first-child { border-top: 0; padding-top: 0; }
+.audit-when { display: block; color: var(--muted); font-size: 0.85rem; margin-bottom: 0.2rem; }
 /* List hint (§8.4): an item with no photos, or with rows whose files are gone. */
 .warn-icon { display: inline-block; margin-left: 0.3rem; vertical-align: -0.1em; }
 .warn-icon svg { width: 0.95em; height: 0.95em; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }

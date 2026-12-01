@@ -246,6 +246,16 @@ bug report can just say "12.7 fails".
     browse the loan book), the third puts the units back. Repeating the return is
     **409**. A `read` token on the first call is **403**.
 
+24. **Audit** (12.36) — as admin edit an item, change its status, add a unit and
+    delete and restore it. The item page now ends with an **Audit** panel: newest
+    first, each row with the action, `mockadmin` and the old → new values. Open
+    `/audit`: the same changes, with the item's **current** state, name and code.
+    Search `Shelf` finds the edit; the **Change** filter set to **Status changed**
+    leaves only that row. A deleted item stays in the list with a `deleted` badge,
+    and after a rebind the rows written under the old sticker still point at the
+    item's current code. As a member, `/audit` is **403** and the item page has no
+    Audit panel.
+
 ### 4.3 Layer 3 — the production shape
 
 Only worth doing before putting the app on the real server:

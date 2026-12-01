@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 
 import { loadConfig } from "./config.js";
 import { openDb, log } from "./db/index.js";
-import { createStore, Conflict, STATUSES, QTY_MODES } from "./store.js";
+import { createStore, Conflict, STATUSES, QTY_MODES, AUDIT_ACTIONS } from "./store.js";
 import { createTokens, SCOPES } from "./tokens.js";
 import { createApi } from "./api.js";
 import { normalize as normalizeCode, parse as parseCode, normalizeScan } from "./code.js";
@@ -319,7 +319,8 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     const leases = item ? store.openLeasesOf(item.id) : [];
     const leaseHistory = item ? store.leasesOf(item.id, 10) : [];
     const leaseError = url ? LEASE_ERRORS[url.searchParams.get("lease_err") || ""] || null : null;
-    sendHtml(req, res, status, V.itemPage(c, { code, item, photos, missingPhotoIds, flash, errors, editing, confirm, leases, leaseHistory, leaseError }));
+    const audit = session?.role === "admin" && item ? store.auditOfItem(item.id, 20) : [];
+    sendHtml(req, res, status, V.itemPage(c, { code, item, photos, missingPhotoIds, flash, errors, editing, confirm, leases, leaseHistory, leaseError, audit }));
   }
 
   // ---------------------------------------------------------------- leases §8.14
@@ -414,6 +415,26 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
       leaseError: LEASE_ERRORS[url.searchParams.get("lease_err") || ""] || null,
     });
     sendHtml(req, res, 200, V.leasesPage(c));
+  }
+
+  /** §8.16: the admin audit log — every change, newest first. */
+  function handleAudit(req, res, session, url) {
+    const q = (url.searchParams.get("q") || "").trim().slice(0, 100);
+    const rawAction = url.searchParams.get("action") || "";
+    const action = AUDIT_ACTIONS.includes(rawAction) ? rawAction : "";
+    const page = Math.max(1, Math.min(100000, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1));
+    const opts = { q, action };
+    const total = store.listAudit({ ...opts, count: true });
+    const rows = store.listAudit({ ...opts, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE });
+    const c = ctxFor(req, session, {
+      auditRows: rows,
+      auditQuery: q,
+      auditAction: action,
+      auditTotal: total,
+      auditPage: page,
+      auditPages: Math.max(1, Math.ceil(total / PAGE_SIZE)),
+    });
+    sendHtml(req, res, 200, V.auditPage(c));
   }
 
   // ---------------------------------------------------------------- handlers
@@ -1041,6 +1062,7 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     ["GET", "/codes", (req, res, s, url) => handleCodes(req, res, s, url), "member"],
     ["GET", "/codes/svg", (req, res, s, url) => handleCodesSvg(req, res, s, url), "member"],
     ["GET", "/leases", (req, res, s, url) => handleLeases(req, res, s, url), "member"],
+    ["GET", "/audit", (req, res, s, url) => handleAudit(req, res, s, url), "member"],
     ["GET", "/admin/tokens", (req, res, s, url) => handleTokens(req, res, s, url), "member"],
     ["POST", "/admin/tokens", postTokens, "member"],
     ["POST", "/admin/tokens/:id/revoke", postTokensRevoke, "member"],

@@ -9,6 +9,11 @@ const EDITABLE = ["name", "category", "model", "serial", "location", "status", "
 const LEASE_CHANNELS = ["web", "kiosk", "api"];
 const STATUSES = ["available", "in_use", "broken", "missing"];
 const QTY_MODES = ["count", "bin"];
+/** Every action `items_audit` can store, in the order the audit filter lists them. */
+const AUDIT_ACTIONS = [
+  "register", "update", "bulk_update", "status", "qty", "photo_add", "photo_replace",
+  "photo_remove", "delete", "restore", "rebind", "lease", "lease_return",
+];
 
 export const nowIso = () => new Date().toISOString();
 
@@ -158,24 +163,35 @@ export function createStore(db, { log } = {}) {
 
   function setStatus(id, code, status, actor) {
     assertStatus(status);
+    const before = stmt.byId.get(id);
     const now = nowIso();
     db.prepare("UPDATE items SET status = ?, updated_at = ? WHERE id = ?").run(status, now, id);
-    audit(code, "status", actor, null, { status }, now);
+    audit(before ? before.code : code, "status", actor, before ? { status: before.status } : null, { status }, now);
     return stmt.byId.get(id);
   }
 
   /** delta is ±n; clamped to 0..100000. Returns the new row. */
   function bumpQty(id, code, delta, actor) {
+    const before = stmt.byId.get(id);
     const now = nowIso();
     db.prepare("UPDATE items SET qty = min(100000, max(0, qty + ?)), updated_at = ? WHERE id = ?").run(delta, now, id);
-    audit(code, "qty", actor, null, { delta }, now);
-    return stmt.byId.get(id);
+    const after = stmt.byId.get(id);
+    audit(
+      before ? before.code : code,
+      "qty",
+      actor,
+      before ? { qty: before.qty } : null,
+      after && after.qty !== undefined ? { delta, qty: after.qty } : { delta },
+      now,
+    );
+    return after;
   }
 
   function setQty(id, code, qty, actor) {
+    const before = stmt.byId.get(id);
     const now = nowIso();
     db.prepare("UPDATE items SET qty = ?, updated_at = ? WHERE id = ?").run(qty, now, id);
-    audit(code, "qty", actor, null, { qty }, now);
+    audit(before ? before.code : code, "qty", actor, before ? { qty: before.qty } : null, { qty }, now);
     return stmt.byId.get(id);
   }
 
@@ -474,6 +490,66 @@ export function createStore(db, { log } = {}) {
       .all(...args, opts.limit || 50, opts.offset || 0);
   }
 
+  /**
+   * §8.16: the audit log, newest first. An audit row keeps the code it happened
+   * on; code_history maps a retired sticker back to the item, so a rebind moves
+   * the old rows with the item instead of orphaning them.
+   */
+  function listAudit(opts = {}) {
+    const where = [];
+    const args = [];
+    const q = String(opts.q ?? "").trim().slice(0, 100);
+    if (q) {
+      const pat = `%${escapeLike(q)}%`;
+      where.push(`(a.code LIKE ? ESCAPE '\\' OR a.actor LIKE ? ESCAPE '\\' OR a.action LIKE ? ESCAPE '\\'
+        OR coalesce(i.name, hi.name, '') LIKE ? ESCAPE '\\'
+        OR coalesce(m.display_name, t.name, '') LIKE ? ESCAPE '\\'
+        OR coalesce(a.before, '') LIKE ? ESCAPE '\\' OR coalesce(a.after, '') LIKE ? ESCAPE '\\')`);
+      for (let i = 0; i < 7; i++) args.push(pat);
+    }
+    if (AUDIT_ACTIONS.includes(opts.action)) {
+      where.push("a.action = ?");
+      args.push(opts.action);
+    }
+    const filter = `FROM items_audit a
+      LEFT JOIN items i ON i.code = a.code
+      LEFT JOIN code_history h ON h.code = a.code
+      LEFT JOIN items hi ON hi.id = h.item_id
+      LEFT JOIN members m ON m.sub = a.actor
+      LEFT JOIN api_tokens t ON a.actor = 'token:' || t.id
+      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}`;
+    if (opts.count) return db.prepare(`SELECT count(*) AS n ${filter}`).get(...args).n;
+    return db
+      .prepare(`SELECT a.*,
+          coalesce(i.id, hi.id) AS item_id,
+          coalesce(i.name, hi.name) AS item_name,
+          coalesce(i.code, hi.code) AS item_code,
+          coalesce(i.status, hi.status) AS item_status,
+          coalesce(i.qty, hi.qty) AS item_qty,
+          coalesce(i.location, hi.location) AS item_location,
+          coalesce(i.deleted_at, hi.deleted_at) AS item_deleted_at,
+          coalesce(m.display_name, t.name, a.actor) AS actor_name
+        ${filter} ORDER BY a.at DESC, a.id DESC LIMIT ? OFFSET ?`)
+      .all(...args, opts.limit || 50, opts.offset || 0);
+  }
+
+  /** Every audit row that belongs to one item, including retired codes (§8.3). */
+  function auditOfItem(itemId, limit = 20) {
+    const codes = db
+      .prepare("SELECT code FROM items WHERE id = ? UNION SELECT code FROM code_history WHERE item_id = ?")
+      .all(itemId, itemId)
+      .map((r) => r.code);
+    if (!codes.length) return [];
+    const marks = codes.map(() => "?").join(", ");
+    return db
+      .prepare(`SELECT a.*, coalesce(m.display_name, t.name, a.actor) AS actor_name
+        FROM items_audit a
+        LEFT JOIN members m ON m.sub = a.actor
+        LEFT JOIN api_tokens t ON a.actor = 'token:' || t.id
+        WHERE a.code IN (${marks}) ORDER BY a.at DESC, a.id DESC LIMIT ?`)
+      .all(...codes, limit);
+  }
+
   /** Total number of non-deleted items. */
   const countLive = () => db.prepare("SELECT count(*) AS n FROM items WHERE deleted_at IS NULL").get().n;
   /** Number of non-deleted items matching the same filters as listLive(). */
@@ -543,6 +619,9 @@ export function createStore(db, { log } = {}) {
     countLive,
     countFiltered,
     distinct,
+    // Audit (§8.16), read-only: entries are written by the mutators above.
+    listAudit,
+    auditOfItem,
     // Members (§8.15).
     upsertMember,
     memberById,
@@ -565,4 +644,4 @@ export function escapeLike(s) {
 function assertStatus(v) {
   if (!STATUSES.includes(v)) throw new RangeError(`bad status ${v}`);
 }
-export { STATUSES, QTY_MODES, EDITABLE, LEASE_CHANNELS };
+export { STATUSES, QTY_MODES, EDITABLE, LEASE_CHANNELS, AUDIT_ACTIONS };

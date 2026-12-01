@@ -411,6 +411,61 @@ test("delete → 410 for anon, restore; rebind rotates the code", async () => {
   assert.equal((await client()(`/r/${code}`)).status, 410, "revoked sticker is 410 even for anonymous");
 });
 
+test("audit: every change is listed with the item's state now; readers get 403", async () => {
+  const c = await login("admin");
+  const [code] = codesOf(await c("/codes?n=1"));
+  const token = csrfOf(await c(`/r/${code}`));
+  assert.equal(
+    (await c(`/r/${code}/register`, form({ _csrf: token, name: "Audit sierra", category: "tool", location: "Shelf A", qty: "2" }))).status,
+    302,
+  );
+  assert.equal(
+    (await c(`/r/${code}/edit`, form({ _csrf: token, name: "Audit sierra v2", category: "tool", location: "Shelf 9", qty: "2" }))).status,
+    302,
+  );
+  assert.equal((await c(`/r/${code}/status`, form({ _csrf: token, status: "broken" }))).status, 302);
+  assert.equal((await c(`/r/${code}/qty`, form({ _csrf: token, delta: "1" }))).status, 302);
+
+  // The item page carries its own strip, admin only.
+  const item = await c(`/r/${code}`);
+  assert.match(item.text, /class="panel audit-panel"/);
+  assert.match(item.text, /Registered/);
+  assert.match(item.text, /Edited/);
+  assert.match(item.text, /Status changed/);
+  assert.match(item.text, /Quantity changed/);
+  assert.match(item.text, /Shelf 9/);
+  assert.match(item.text, /2<\/span> <span aria-hidden="true">→<\/span> <span class="audit-new">3/);
+  const member = await login("member");
+  assert.doesNotMatch((await member(`/r/${code}`)).text, /audit-panel/, "readers do not see the history");
+
+  // The global log: search finds the item, the current state is the joined item.
+  const page = await c("/audit?q=Audit+sierra");
+  assert.equal(page.status, 200);
+  assert.match(page.text, /class="list audit"/);
+  assert.match(page.text, /Audit sierra v2/);
+  assert.match(page.text, /class="badge broken"/);
+  assert.match(page.text, /Shelf 9/);
+  assert.match(page.text, /Edited/);
+  assert.match(page.text, /Status changed/);
+  assert.match(page.text, /Quantity changed/);
+  assert.match(page.text, /×3/);
+
+  // The action filter keeps only that action.
+  const onlyStatus = await c("/audit?q=Audit+sierra&action=status");
+  assert.equal((onlyStatus.text.match(/class="audit-action"/g) || []).length, 1, "one status row, no other action");
+  assert.match(onlyStatus.text, /<span class="audit-action">Status changed<\/span>/);
+
+  // A soft-deleted item keeps its rows and says so in the state column.
+  const [gone] = codesOf(await c("/codes?n=1"));
+  assert.equal((await c(`/r/${gone}/register`, form({ _csrf: token, name: "Audit deleted", category: "box" }))).status, 302);
+  assert.equal((await c(`/r/${gone}/delete`, form({ _csrf: token, confirm: "1" }))).status, 302);
+  const deleted = await c("/audit?q=Audit+deleted");
+  assert.match(deleted.text, /class="badge bad">deleted<\/span>/);
+  assert.match(deleted.text, /Deleted/, "the delete row itself is listed");
+
+  assert.equal((await member("/audit")).status, 403, "the audit log is admin-only");
+});
+
 test("PWA: manifest, service worker and icons are served", async () => {
   const c = client();
   const man = await c("/manifest.webmanifest");
