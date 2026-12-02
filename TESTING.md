@@ -217,6 +217,7 @@ bug report can just say "12.7 fails".
     ```bash
     curl -s $APP/api/v1/me -H "Authorization: Bearer $TOK"        # scope "read"
     curl -s $APP/api/v1/items -H "Authorization: Bearer $TOK"     # the inventory
+    curl -s $APP/api/v1/items/<code>                              # no token: public fields
     curl -si $APP/api/v1/items -H "Authorization: Bearer $TOK" \
       -H 'content-type: application/json' -d '{"name":"x","category":"y"}' | head -1
     ```

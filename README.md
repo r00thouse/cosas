@@ -20,8 +20,9 @@ Barebones inventory for a hacklab / hackerspace.
 - Responsive from a 390 px phone up, installable as a PWA, works offline for the shell.
 - Two languages: en, es.
 - A JSON API at `/api/v1` with admin-created tokens (`read`, `write`, or `kiosk` for
-  the loan tablet), plus the [API guide](API.md) and an OpenAPI description served by
-  the app itself.
+  the loan tablet); `GET /items/<code>` works without a token for the public item
+  fields. Plus the [API guide](API.md) and an OpenAPI description served by the app
+  itself.
 - Lending: an admin marks an item *can be lent*; anyone signed in can start a loan from
   their phone, and only the tablet (a `kiosk` token) or an admin marks it returned.
   `/leases` is the admin loan book, with overdue loans badged.

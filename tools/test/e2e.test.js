@@ -857,6 +857,7 @@ test("api: anonymous callers get JSON 401, and the index needs no token", async 
   assert.equal(index.json.scope, null, "anonymous index says so");
   assert.match(index.json.docs, /\/api\/v1\/docs$/);
   assert.ok(index.json.capabilities.includes("main-photo"), "clients can detect the main-photo field");
+  assert.ok(index.json.capabilities.includes("public-item"), "clients can detect the keyless item read");
 
   const health = await anon("/health");
   assert.equal(health.status, 200);
@@ -888,6 +889,9 @@ test("api: the docs and the OpenAPI description are served from the repo", async
   assert.equal(spec.status, 200);
   assert.equal(spec.json.openapi.startsWith("3."), true);
   assert.ok(spec.json.paths["/items"], "the item list is described");
+  assert.deepEqual(spec.json.paths["/items/{code}"].get.security, [], "one item is readable without a token");
+  assert.ok(spec.json.components.schemas.PublicItem, "the keyless item shape is described");
+  assert.match(spec.json.paths["/items/{code}"].get.description, /No token needed/);
   assert.ok(spec.json.paths["/items/{code}/leases"], "loans are described");
   assert.ok(spec.json.components.schemas.Item.properties.main_photo_url, "the item schema describes the main photo");
   assert.ok(spec.json.paths["/leases/{leaseId}/return"], "returns are described");
@@ -960,6 +964,21 @@ test("api: a write token registers, edits, counts, rebinds and deletes an item",
   assert.equal(read.status, 200);
   assert.equal(read.json.item.id, item.id);
 
+  // The sticker code alone reads the public shape; the sensitive fields stay
+  // behind a credential (§8.3/§8.12).
+  const anon = api(null);
+  const pub = await anon(`/items/${item.code}`);
+  assert.equal(pub.status, 200);
+  assert.equal(pub.json.item.name, "Taladro");
+  assert.equal(pub.json.item.location, "shelf b");
+  assert.equal(pub.json.item.id, undefined, "the database id is not public");
+  assert.equal(pub.json.item.model, undefined);
+  assert.equal(pub.json.item.serial, undefined);
+  assert.equal(pub.json.item.notes, undefined);
+  assert.equal(pub.json.item.main_photo_url, undefined);
+  assert.equal((await api("cosas_nonsense")(`/items/${item.code}`)).status, 401, "a bad token is not anonymous");
+  assert.equal((await anon("/items")).status, 401, "the list still needs a credential");
+
   const patched = await call(`/items/${item.code}`, {
     method: "PATCH",
     headers: { "content-type": "application/json" },
@@ -999,6 +1018,7 @@ test("api: a write token registers, edits, counts, rebinds and deletes an item",
   assert.equal(rebind.json.old_code, item.code);
   assert.notEqual(rebind.json.item.code, item.code);
   assert.equal((await call(`/items/${item.code}`)).status, 410, "the old sticker is retired");
+  assert.equal((await anon(`/items/${item.code}`)).status, 410, "the keyless read keeps the 410 for a retired sticker");
 
   const live = rebind.json.item.code;
   assert.equal((await call(`/items/${live}`, { method: "DELETE" })).status, 200);

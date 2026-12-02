@@ -1255,9 +1255,13 @@ sends its own; JSON needs no CSP). `matchRoute` is untouched.
   even `scope=write` — a leaked integration cannot mint more of itself.
 - No bearer and no session → `401` with `WWW-Authenticate: Bearer realm="cosas"`.
 
-**Public reads.** `GET /api/v1` (index), `/docs`, `/openapi.json` and `/health`
-answer without a credential; a *bad* credential on them is still `401`, never
-silently anonymous. Everything else needs one.
+**Public reads.** `GET /api/v1` (index), `/docs`, `/openapi.json`, `/health` and
+`GET /items/:code` answer without a credential; a *bad* credential on them is still
+`401`, never silently anonymous. Everything else needs one. The single-item read is
+the same capability as `/r/<code>` (§5.4): without a credential it answers only the
+public subset — `code`, `code_pretty`, `sticker_url`, `name`, `category`, `status`,
+`location`, `qty`, `for_sale` — and hides serial, model, `held_by`, `thanks_to`,
+notes, photos and timestamps. A valid token or admin session gets the full item.
 
 **Shape.** snake_case throughout, timestamps ISO 8601 UTC. An item carries both
 `code` (canonical, lowercase) and `code_pretty` (`XXXX-XXXX-XXXX-XXXX`), plus
@@ -1302,7 +1306,7 @@ in JSON (the column is `0|1`). Codes are case-insensitive on input.
 - `GET /members?q=&page=&per_page=` lists the directory for a kiosk or `write`
   token (§8.15). `read` tokens and members get `403`.
 - `GET /` carries a `capabilities` array so a client can tell an old server from
-  a new one: `["members","member-leases","kiosk-open-leases","setup-qr","main-photo"]`.
+  a new one: `["members","member-leases","kiosk-open-leases","setup-qr","main-photo","public-item"]`.
 - `GET /codes?n=` mints codes with `freshCode` (1..500); it needs `scope=write`
   because it spends the HMAC code space.
 - Photos: `POST` as JSON `{photo: dataURL}` / `{photos: [dataURL]}`, or multipart

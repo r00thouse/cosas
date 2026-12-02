@@ -6,7 +6,8 @@ versa. This page is also served by the app itself at `GET /api/v1/docs`, and the
 machine-readable description is at `GET /api/v1/openapi.json`.
 
 - Base URL: `https://<your-host>/api/v1`
-- Auth: `Authorization: Bearer cosas_…`
+- Auth: `Authorization: Bearer cosas_…` for writes and the inventory list.
+  `GET /items/:code` needs no credential and answers the public item shape.
 - Bodies and answers: JSON (`application/json`), except photo bytes and the CSV.
 - Errors: always JSON, always `{"error": {"code", "message", "fields?"}}`.
 
@@ -149,7 +150,7 @@ admin **browser session**; a token is always refused there.
 | `GET` | `/me` | Who the credential is. |
 | `GET` | `/items` | List and filter. |
 | `POST` | `/items` | Register an item. |
-| `GET` | `/items/:code` | One item. |
+| `GET` | `/items/:code` | One item. No token needed; see [GET /items/:code](#get-itemscode). |
 | `PATCH`, `PUT` | `/items/:code` | Edit fields (partial; `PUT` behaves the same). |
 | `DELETE` | `/items/:code` | Soft-delete. |
 | `POST` | `/items/:code/status` | Change status only. |
@@ -190,6 +191,33 @@ Query parameters, all optional and combinable:
 | `per_page` | 1..200. Default `50`. |
 
 Always live items only, newest change first (`updated_at DESC`).
+
+### GET /items/:code
+
+One item by sticker code. **No token is needed**: the code is a capability to read
+that item's public view, exactly like opening `/r/<code>` in a browser. Without a
+credential the answer is the public shape only:
+
+```json
+{
+  "item": {
+    "code": "2h000000nf6h9ssf",
+    "code_pretty": "2H00-0000-NF6H-9SSF",
+    "sticker_url": "https://inventory.example.org/r/2h000000nf6h9ssf",
+    "name": "PSU ATX 500 W",
+    "category": "psu",
+    "status": "available",
+    "location": "shelf b",
+    "qty": 3,
+    "for_sale": false
+  }
+}
+```
+
+Serial, model, `held_by`, `thanks_to`, notes, photos and timestamps stay hidden.
+Send a valid `read` or `write` token and the same URL answers the full `Item`
+object from the list example above; a session cookie works too. A *bad* token is
+still `401`, and the 404/410 split is unchanged.
 
 ### POST /items
 
@@ -466,6 +494,9 @@ Rules of thumb:
 7. Loans are not quantity edits. Use `POST /items/:code/leases` and
    `POST /leases/:id/return` so the loan book and `held_by` stay correct; a bare
    `/qty {"delta": -1}` is an inventory adjustment, not a lend.
+8. `GET /items/:code` works without a token for the public fields. A client that
+   only has a sticker code (a shelf display, a phone scan) can still name the item;
+   send a token when it needs serial, model, notes or photos.
 
 ### Idempotency
 

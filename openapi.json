@@ -3,7 +3,7 @@
   "info": {
     "title": "cosas API",
     "version": "1.0.0",
-    "description": "Inventory API for the hacklab. Read API.md for the narrative guide.\n\nAuth: `Authorization: Bearer cosas_\u2026`. Tokens are created by an admin in the web app at /admin/tokens. A `read` token can only GET; a `write` token can do everything an admin can.",
+    "description": "Inventory API for the hacklab. Read API.md for the narrative guide.\n\nAuth: `Authorization: Bearer cosas_\u2026` for writes and the inventory list. `GET /items/{code}` needs no token and answers the public item shape. Tokens are created by an admin in the web app at /admin/tokens. A `read` token can only GET; a `write` token can do everything an admin can.",
     "license": {
       "name": "MIT"
     }
@@ -385,6 +385,54 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "PublicItem": {
+        "type": "object",
+        "description": "The fields behind a sticker code, available without a token. Serial, model, held_by, thanks_to, notes, photos and timestamps require a credential.",
+        "required": [
+          "code",
+          "name",
+          "category",
+          "status",
+          "qty"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "example": "2h000000nf6h9ssf"
+          },
+          "code_pretty": {
+            "type": "string",
+            "example": "2H00-0000-NF6H-9SSF"
+          },
+          "sticker_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "category": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "status": {
+            "$ref": "#/components/schemas/Status"
+          },
+          "location": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "qty": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "for_sale": {
+            "type": "boolean"
           }
         }
       },
@@ -1124,16 +1172,25 @@
           "items"
         ],
         "summary": "One item",
+        "description": "No token needed. Without a credential the answer is the public item shape; a valid token or admin session gets the full Item.",
+        "security": [],
         "responses": {
           "200": {
-            "description": "The item.",
+            "description": "The item. Anonymous callers get PublicItem; a credential gets Item.",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
                   "properties": {
                     "item": {
-                      "$ref": "#/components/schemas/Item"
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/Item"
+                        },
+                        {
+                          "$ref": "#/components/schemas/PublicItem"
+                        }
+                      ]
                     }
                   }
                 }

@@ -384,6 +384,7 @@ cmd_test() {
     if [[ -z $lcode ]]; then
       warn "12.34 could not register a lendable item"; fails=$((fails + 1))
     else
+      check "12.34 an item reads without a token" 200 "$(code "$APP_URL/api/v1/items/$lcode")"
       check "12.34 the item reports leaseable" 1 "$(grep -c '"leaseable":true' <<<"$body")"
       # §8.15: the tablet lends to a member id, never to a typed name.
       check "12.34 a tablet needs a member id" 422 "$(code -X POST "$APP_URL/api/v1/items/$lcode/leases" \

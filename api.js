@@ -1,7 +1,8 @@
-// The JSON API (SPEC.md §8.12, `API.md`). Mounted under `/api/v1`; every request
-// carries `Authorization: Bearer cosas_…` (or an admin's browser session, which is
-// how the token page's own "try it" links work). Answers are JSON except the photo
-// bytes and the CSV export, and errors are always
+// The JSON API (SPEC.md §8.12, `API.md`). Mounted under `/api/v1`; writes and the
+// inventory list carry `Authorization: Bearer cosas_…` (or an admin's browser
+// session, which is how the token page's own "try it" links work). `GET
+// /items/:code` needs no credential and answers the public item shape. Answers are
+// JSON except the photo bytes and the CSV export, and errors are always
 // `{ "error": { "code", "message", "fields?" } }`.
 //
 // This module is deliberately self-contained: it owns its JSON parsing, validation
@@ -59,6 +60,25 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
 
   const stickerUrl = (code) => `${cfg.publicOrigin}/r/${String(code).toLowerCase()}`;
   const photoUrl = (item, id) => `${cfg.publicOrigin}${API_PREFIX}/items/${item.code.toLowerCase()}/photos/${id}`;
+
+  /**
+   * §8.3/§5.4: the fields behind the sticker code and nothing else. A code is a
+   * capability to read the public view, not a licence to see serial, model,
+   * held_by, thanks_to or notes.
+   */
+  function publicItemJson(row) {
+    return {
+      code: row.code,
+      code_pretty: prettyCode(row.code),
+      sticker_url: stickerUrl(row.code),
+      name: row.name,
+      category: row.category,
+      status: row.status,
+      location: row.location,
+      qty: row.qty,
+      for_sale: row.for_sale === 1,
+    };
+  }
 
   function itemJson(row, photoCount = null, mainPhoto = undefined) {
     if (!row) return null;
@@ -336,9 +356,12 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
     // An unknown first segment is a 404 for everyone, so a typo never looks like
     // an auth problem. Everything below this line is a real endpoint.
     if (!ROOTS.has(seg[0] || "")) throw fail(404, "not_found", "No such endpoint.");
-    // The index, the docs and the health probe are readable by anyone; everything
-    // else needs a credential. A bad credential is an error even on those three.
-    const publicGet = m === "GET" && (seg.length === 0 || seg[0] === "docs" || seg[0] === "openapi.json" || seg[0] === "health");
+    // The index, the docs, the health probe and one item by sticker code are
+    // readable by anyone; everything else needs a credential. A bad credential is
+    // an error even on the public endpoints, never silently anonymous.
+    const publicGet =
+      m === "GET" &&
+      (seg.length === 0 || seg[0] === "docs" || seg[0] === "openapi.json" || seg[0] === "health" || (seg[0] === "items" && seg.length === 2));
     const principal = publicGet ? optionalPrincipal(req) : principalOf(req);
 
     // A read-only credential is refused before anything else, so a write attempt
@@ -360,7 +383,7 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
         auth: "Authorization: Bearer cosas_…",
         scope: principal ? principal.scope : null,
         // Additive hints for clients that need a newer server than this one.
-        capabilities: ["members", "member-leases", "kiosk-open-leases", "setup-qr", "main-photo"],
+        capabilities: ["members", "member-leases", "kiosk-open-leases", "setup-qr", "main-photo", "public-item"],
         endpoints: {
           items: ["GET /api/v1/items", "POST /api/v1/items", "GET /api/v1/items/:code", "PATCH /api/v1/items/:code", "DELETE /api/v1/items/:code"],
           actions: ["POST /api/v1/items/:code/status", "POST /api/v1/items/:code/qty", "POST /api/v1/items/:code/rebind", "POST /api/v1/items/:code/restore"],
@@ -693,7 +716,7 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
 
     // /items/:code
     if (seg.length === 2) {
-      if (m === "GET") return send(res, 200, { item: itemJson(item) });
+      if (m === "GET") return send(res, 200, { item: principal ? itemJson(item) : publicItemJson(item) });
       if (m === "PATCH" || m === "PUT") {
         requireWrite(principal);
         const body = await readJson(req);
