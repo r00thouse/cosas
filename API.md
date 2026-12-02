@@ -6,8 +6,9 @@ versa. This page is also served by the app itself at `GET /api/v1/docs`, and the
 machine-readable description is at `GET /api/v1/openapi.json`.
 
 - Base URL: `https://<your-host>/api/v1`
-- Auth: `Authorization: Bearer cosas_…` for writes and the inventory list.
-  `GET /items/:code` needs no credential and answers the public item shape.
+- Auth: `Authorization: Bearer cosas_…` for API tokens, or a Kanidm access token
+  from the r00thouse app. `GET /items/:code` needs no credential and answers the
+  public item shape.
 - Bodies and answers: JSON (`application/json`), except photo bytes and the CSV.
 - Errors: always JSON, always `{"error": {"code", "message", "fields?"}}`.
 
@@ -37,6 +38,30 @@ Revoking is immediate: the next request with that token is a `401`.
 Do not put a token in a URL, a git repository or client-side JavaScript. Send it
 in the `Authorization` header only.
 
+### Personal login from the r00thouse app
+
+The Android app signs people in with Kanidm and sends the resulting **access
+token** as `Authorization: Bearer …`. It is not a `cosas_` token: the app has no
+client secret, and Cosas verifies the token by introspection at the Kanidm
+endpoint discovered from `OIDC_APP_ISSUER`/`OIDC_DISCOVERY_URL`.
+
+The app client is public and must use PKCE. It requests `openid profile
+cosas_read`; members of the configured admin group also receive `cosas_admin` as
+a supplemental scope. Cosas maps those scopes, never a default:
+
+| Kanidm scope | Cosas principal |
+| --- | --- |
+| `cosas_admin` | `role=admin`, `scope=write` |
+| `cosas_read` | `role=member`, `scope=read` |
+| neither | `401` |
+
+A personal token is short-lived (15 minutes). The app refreshes it with the
+rotating refresh token. A `read` principal can browse but cannot lend; use a
+`kiosk` API token for a shared tablet. Tokens are accepted on the same endpoints
+as a `cosas_` token, except `/tokens`, which stays browser-session-only. If the
+identity provider cannot be reached, the API answers `503 idp_unavailable`
+rather than guessing.
+
 ---
 
 ## 2. Quickstart
@@ -47,6 +72,8 @@ export COSAS_TOKEN=cosas_…
 
 curl -s "$COSAS/me" -H "Authorization: Bearer $COSAS_TOKEN"
 # {"kind":"token","id":3,"name":"website","scope":"read","role":"member"}
+# A personal Kanidm token adds sub and expires_at:
+# {"kind":"oidc","id":"…","sub":"…","name":"ana","scope":"read","role":"member","expires_at":"…"}
 ```
 
 ```bash
@@ -161,7 +188,7 @@ admin **browser session**; a token is always refused there.
 | `POST` | `/items/:code/leases` | Start a loan. |
 | `GET` | `/leases` | The loan book (admin session). |
 | `POST` | `/leases/:id/return` | Close a loan. |
-| `GET` | `/members` | The people who log in (`kiosk`, `write` or admin session). |
+| `GET` | `/members` | The people who log in (`kiosk`, `write`, personal admin or admin session). |
 | `GET` | `/items/:code/photos` | List photos. |
 | `POST` | `/items/:code/photos` | Upload one or more photos. |
 | `GET` | `/items/:code/photos/:id` | Photo bytes. |
@@ -437,7 +464,7 @@ code,name,category,model,serial,location,status,held_by,thanks_to,for_sale,qty,n
 | --- | --- | --- |
 | 400 | `bad_request` | The body is not a JSON object. |
 | 401 | `unauthorized` | Missing, unknown or revoked token. |
-| 403 | `forbidden` | A `read` token tried to write, a `kiosk` token tried anything but a loan, or a token tried to manage tokens. |
+| 403 | `forbidden` | A `read` token or read-only personal principal tried to write, a `kiosk` token tried anything but a loan, or a token tried to manage tokens. |
 | 404 | `not_found` | No such code, item, photo or endpoint. |
 | 405 | `method_not_allowed` | The path exists but not for that verb. |
 | 409 | `conflict` | The sticker is already in use, a restore collided, or a loan cannot be started/closed (not lendable, no units left, already returned). |
@@ -446,6 +473,7 @@ code,name,category,model,serial,location,status,held_by,thanks_to,for_sale,qty,n
 | 422 | `validation` | A field is missing, out of range or the wrong type. `fields` names it. |
 | 429 | `rate_limited` | More than 240 requests a minute for this token/IP. Retry after `Retry-After` seconds. |
 | 500 | `internal` | A bug. It is logged with a request id on the server. |
+| 503 | `idp_unavailable` | A personal token could not be checked because Kanidm is unreachable. Retry later. |
 
 Retrying: `429` and `5xx` are safe to retry with backoff. `409` and `422` are
 not — fix the payload first.

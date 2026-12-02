@@ -4,6 +4,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readdirSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1434,4 +1435,77 @@ test("lease: the write API and the admin list agree, and the CSV gains no lease 
 
   const csv = await call("/export.csv");
   assert.doesNotMatch(csv.text.split("\r\n")[0], /lease|due_at/, "the export keeps its 15 columns");
+});
+
+/** Run the public app client's authorization-code + PKCE flow against the mock. */
+async function appLogin(as = "admin") {
+  const verifier = randomBytes(32).toString("base64url");
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const state = randomBytes(12).toString("base64url");
+  const url = new URL(`http://127.0.0.1:${IDP}/oauth2/openid/r00thouse/ui/oauth2`);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("client_id", "r00thouse");
+  url.searchParams.set("redirect_uri", "r00thouse://oidc/callback");
+  url.searchParams.set("scope", "openid profile cosas_read");
+  url.searchParams.set("state", state);
+  url.searchParams.set("code_challenge", challenge);
+  url.searchParams.set("code_challenge_method", "S256");
+  if (as === "member") url.searchParams.set("as", "member");
+  const auth = await fetch(url, { redirect: "manual" });
+  assert.equal(auth.status, 302);
+  const back = new URL(auth.headers.get("location"));
+  assert.equal(back.protocol, "r00thouse:");
+  assert.equal(back.searchParams.get("state"), state);
+  const code = back.searchParams.get("code");
+  assert.ok(code);
+
+  const token = await fetch(`http://127.0.0.1:${IDP}/oauth2/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: "r00thouse://oidc/callback",
+      client_id: "r00thouse",
+      code_verifier: verifier,
+    }),
+  });
+  assert.equal(token.status, 200, "the public client needs no secret");
+  return token.json();
+}
+
+test("api: a personal Kanidm token is introspected and acts as its user", async () => {
+  const admin = await appLogin("admin");
+  const member = await appLogin("member");
+
+  const me = await fetch(`${ORIGIN}/api/v1/me`, { headers: { authorization: `Bearer ${admin.access_token}` } });
+  assert.equal(me.status, 200);
+  const who = await me.json();
+  assert.equal(who.kind, "oidc");
+  assert.equal(who.sub, "mock-user-uuid-00001");
+  assert.equal(who.scope, "write", "the supplemental admin scope maps to write");
+  assert.equal(who.role, "admin");
+
+  const read = await fetch(`${ORIGIN}/api/v1/me`, { headers: { authorization: `Bearer ${member.access_token}` } });
+  const readWho = await read.json();
+  assert.equal(readWho.scope, "read");
+  assert.equal(readWho.role, "member");
+  assert.equal((await fetch(`${ORIGIN}/api/v1/members`, { headers: { authorization: `Bearer ${member.access_token}` } })).status, 403);
+  assert.equal((await fetch(`${ORIGIN}/api/v1/tokens`, { headers: { authorization: `Bearer ${admin.access_token}` } })).status, 403);
+
+  const refreshed = await fetch(`http://127.0.0.1:${IDP}/oauth2/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: member.refresh_token,
+      client_id: "r00thouse",
+    }),
+  });
+  assert.equal(refreshed.status, 200);
+  const next = await refreshed.json();
+  const again = await fetch(`${ORIGIN}/api/v1/me`, { headers: { authorization: `Bearer ${next.access_token}` } });
+  assert.equal((await again.json()).sub, "mock-user-uuid-00002");
+
+  assert.equal((await fetch(`${ORIGIN}/api/v1/me`, { headers: { authorization: "Bearer not-a-token" } })).status, 401);
 });

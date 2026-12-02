@@ -45,5 +45,12 @@ export function loadConfig(env = process.env) {
       .filter(Boolean),
     // Optional override; discovered at boot otherwise (§4.3 uses discovery's value).
     oidcIssuer: env.OIDC_ISSUER || "",
+    // Personal-access OAuth2 client used by the Android app (§4.2). It is a
+    // public client: no secret, PKCE, and tokens are validated by introspection.
+    oidcAppClientId: env.OIDC_APP_CLIENT_ID || "r00thouse",
+    oidcAppIssuer: (env.OIDC_APP_ISSUER || "").trim(),
+    oidcAppReadScope: env.OIDC_APP_READ_SCOPE || "cosas_read",
+    oidcAppAdminScope: env.OIDC_APP_ADMIN_SCOPE || "cosas_admin",
+    oidcAppIntrospectionUrl: (env.OIDC_APP_INTROSPECTION_URL || "").trim(),
   };
 }

@@ -12,7 +12,7 @@ import { parse as parseCode, pretty as prettyCode } from "./code.js";
 import { freshCode, MAX_SHEET } from "./codes.js";
 import { STATUSES, QTY_MODES, Conflict } from "./store.js";
 import { MAX_PHOTO, MAX_PHOTOS, sniff, savePhoto, removePhoto, photoFile, parseDataUrl } from "./photos.js";
-import { bearerOf, SCOPES } from "./tokens.js";
+import { bearerOf, SCOPES, TOKEN_LABEL } from "./tokens.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,9 +50,9 @@ const fail = (status, code, message, fields) => new ApiError(status, code, messa
 
 /**
  * @param {object} cfg
- * @param {object} deps { db, store, tokens, log, sessionOf, readForm, now }
+ * @param {object} deps { db, store, tokens, appTokens, log, sessionOf, readForm, now }
  */
-export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, now = () => Date.now() }) {
+export function createApi(cfg, { db, store, tokens, appTokens = null, log, sessionOf, readForm, now = () => Date.now() }) {
   const limit = createLimiter({ limit: 240, windowMs: 60_000, now });
   const corsOrigins = cfg.apiCorsOrigins || [];
 
@@ -292,12 +292,27 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
   // --------------------------------------------------------------------- auth
 
   /** A bearer token or a browser session; null when neither is present/valid. */
-  function principalOf(req) {
+  async function principalOf(req) {
     const raw = bearerOf(req.headers);
     if (raw) {
-      const token = tokens.find(raw);
-      if (!token) throw fail(401, "unauthorized", "Unknown or revoked API token.");
-      return { kind: "token", id: token.id, name: token.name, scope: token.scope, role: token.role, sub: `token:${token.id}` };
+      if (raw.startsWith(TOKEN_LABEL)) {
+        const token = tokens.find(raw);
+        if (!token) throw fail(401, "unauthorized", "Unknown or revoked API token.");
+        return { kind: "token", id: token.id, name: token.name, scope: token.scope, role: token.role, sub: `token:${token.id}` };
+      }
+      // A Kanidm access token from the Android app (§4.2). It was issued to a
+      // different client, so it cannot be checked against our own JWKS: ask the
+      // IdP which user, client and scopes it represents.
+      if (!appTokens) throw fail(401, "unauthorized", "Unknown or revoked API token.");
+      let principal;
+      try {
+        principal = await appTokens.find(raw);
+      } catch (e) {
+        log("warn", "api.introspect_failed", { message: e && e.message ? e.message : String(e) });
+        throw fail(503, "idp_unavailable", "The identity provider is unavailable.");
+      }
+      if (!principal) throw fail(401, "unauthorized", "Unknown or expired access token.");
+      return principal;
     }
     const session = sessionOf(req);
     if (session) {
@@ -311,7 +326,7 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
    * token, but a token that IS sent still has to be valid: a revoked token is an
    * error even on the index, never silently anonymous.
    */
-  function optionalPrincipal(req) {
+  async function optionalPrincipal(req) {
     if (!bearerOf(req.headers) && !sessionOf(req)) return null;
     return principalOf(req);
   }
@@ -362,7 +377,7 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
     const publicGet =
       m === "GET" &&
       (seg.length === 0 || seg[0] === "docs" || seg[0] === "openapi.json" || seg[0] === "health" || (seg[0] === "items" && seg.length === 2));
-    const principal = publicGet ? optionalPrincipal(req) : principalOf(req);
+    const principal = publicGet ? await optionalPrincipal(req) : await principalOf(req);
 
     // A read-only credential is refused before anything else, so a write attempt
     // never leaks whether a sticker exists. Loans are the exception: a `kiosk`
@@ -408,7 +423,20 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
     }
     if (seg[0] === "me" && seg.length === 1 && m === "GET") {
       if (!principal) throw fail(401, "unauthorized", "Send an API token: Authorization: Bearer cosas_…");
-      return send(res, 200, { kind: principal.kind, id: principal.id, name: principal.name, scope: principal.scope, role: principal.role });
+      const body = {
+        kind: principal.kind,
+        id: principal.id,
+        name: principal.name,
+        scope: principal.scope,
+        role: principal.role,
+      };
+      // Personal (OIDC) principals carry the IdP subject and the token expiry. Kiosk and
+      // read/write API tokens keep the old shape so existing clients do not break.
+      if (principal.kind === "oidc") {
+        body.sub = principal.sub;
+        body.expires_at = principal.expiresAt || null;
+      }
+      return send(res, 200, body);
     }
 
     // ---- tokens: always an admin browser session, never an API token
@@ -593,7 +621,7 @@ export function createApi(cfg, { db, store, tokens, log, sessionOf, readForm, no
   }
 
   /** Who gets the audit line: the token's name, or the signed-in admin. */
-  const leaseActor = (p) => (p.kind === "session" ? p.sub : `token:${p.id}`);
+  const leaseActor = (p) => (p.kind === "session" || p.kind === "oidc" ? p.sub : `token:${p.id}`);
   /** Where the loan happened: a kiosk token is the tablet, anything else the API. */
   const leaseChannel = (p) => (p.scope === "kiosk" ? "kiosk" : "api");
 

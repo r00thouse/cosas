@@ -83,7 +83,7 @@ session cookie but only values `admin` exist today; the code checks
 `session.role === 'admin'` for every write, so that promoting a second role later
 means changing Kanidm config, not app code.
 
-### 4.2 Kanidm configuration (confidential client — this deployment uses secret auth)
+### 4.2 Kanidm configuration (confidential web client + public app client)
 
 ```bash
 kanidm group create inventory_users
@@ -121,6 +121,40 @@ Notes that come from Kanidm's documentation and matter here:
   `https://cosas.<domain>/oidc/callback`. No localhost redirects, no alternates.
 - Kanidm **will not** enforce HTTPS; it is a browser-side requirement. Production
   must therefore be served over HTTPS by the fronting nginx.
+
+#### Personal app client (public, no secret)
+
+The Android app (`r00thouse`) logs a person in directly and calls the API with the
+resulting Kanidm **access token**. It cannot keep a secret, so it uses a separate
+**public** client. Do not reuse the confidential `cosas` client: Kanidm scopes
+issuer, JWKS and audience per client.
+
+```bash
+kanidm system oauth2 create-public r00thouse "r00thouse Android" "https://cosas.<domain>"
+kanidm system oauth2 add-redirect-url r00thouse "r00thouse://oidc/callback"
+kanidm system oauth2 update-scope-map r00thouse inventory_users openid profile cosas_read
+
+# Supplemental admin scope: members of cosas_admin get write even though the app
+# only requests openid/profile/cosas_read. Supplemental scopes are added to the
+# grant but are not part of the requested-subset check, so readers do not fail.
+kanidm system oauth2 update-sup-scope-map r00thouse cosas_admins cosas_admin
+```
+
+- The redirect is a custom scheme; there is no loopback server in the app.
+  `enable-localhost-redirects` is not used.
+- The app sends no client secret. The token endpoint accepts `client_id` in the
+  form for public clients.
+- Cosas **introspects** the access token at
+  `https://idm.<domain>/oauth2/token/introspect` (or
+  `OIDC_APP_INTROSPECTION_URL`). It validates `active`, `client_id`, `aud`,
+  `iss` (when `OIDC_APP_ISSUER` is set) and `exp`, then maps scopes:
+  `cosas_admin` → `role=admin, scope=write`; `cosas_read` → `role=member,
+  scope=read`; no match → `401`. There is deliberately no default-admin and no
+  kiosk scope on this client.
+- Access tokens live 15 minutes; refresh tokens rotate and live 16 hours. Cosas
+  caches a successful introspection for at most 60 seconds.
+- Kiosks keep using a `cosas_` kiosk token from the setup QR. OIDC login is for
+  personal devices only.
 
 ### 4.3 OIDC flow (authorization code + PKCE, server-side)
 
@@ -1243,12 +1277,24 @@ in `api.js` owns the whole `/api/v1` subtree. `createApp` (`server.js`) calls
 pipeline runs: no cookie/CSRF steps, no HTML errors, no `SECURITY_HEADERS` (the API
 sends its own; JSON needs no CSP). `matchRoute` is untouched.
 
-**Authentication.** One header: `Authorization: Bearer cosas_<43 base64url chars>`.
-- A token is looked up by its 8-char prefix, then its sha256 is compared with
-  `timingSafeEqual`; a revoked row is a `401` immediately.
+**Authentication.** One header: `Authorization: Bearer <credential>`.
+- A `cosas_<43 base64url chars>` API token is looked up by its 8-char prefix, then
+  its sha256 is compared with `timingSafeEqual`; a revoked row is a `401`
+  immediately.
+- Anything else is treated as a Kanidm access token from the personal app client:
+  Cosas POSTs it to the discovered introspection endpoint and requires `active`,
+  `client_id`/`aud` = `OIDC_APP_CLIENT_ID`, `iss` = `OIDC_APP_ISSUER` (when set),
+  and a non-expired `exp`. Scopes map `cosas_admin` → `role=admin, scope=write`
+  and `cosas_read` → `role=member, scope=read`; no Cosas scope is `401`, never a
+  default. A successful result is cached by token hash for at most 60 seconds.
+  Introspection failure is `503 idp_unavailable`, not anonymous access.
 - `scope=read` → `GET` only. `scope=write` → everything an admin can do.
   `scope=kiosk` → only start and close loans (§8.14); it cannot read the loan book,
   edit items or mint codes.
+- A personal Kanidm principal has the same shape: `kind=oidc`, `id`/`sub` from the
+  token, `name` from the introspection username. `read` cannot write or lend;
+  only `write` (including `cosas_admin`) can. `GET /me` adds `sub` and
+  `expires_at` for it.
 - An admin **browser session** also works on the API (same cookie, `scope=write`),
   which is how `/api/v1/tokens` is reachable: token management needs
   `kind === "session" && role === "admin"`. A bearer token is always `403` there,
@@ -1323,7 +1369,9 @@ operation that accepts a deleted item.
 
 **Errors.** Always `{"error": {"code", "message", "fields"?}}` with
 `code ∈ {bad_request, unauthorized, forbidden, not_found, method_not_allowed,
-conflict, gone, too_large, validation, rate_limited, internal}`. `422` carries a
+conflict, gone, too_large, validation, rate_limited, internal, idp_unavailable}`.
+`503 idp_unavailable` means a personal access token could not be introspected
+because the IdP is unreachable; it is safe to retry. `422` carries a
 per-field map. A loan refused because the member's login is too old is the one
 extra `409` code, `member_inactive` (§8.15). `409` covers a taken sticker, a restore collision, a loan on a
 non-lendable item, a request for more units than the shelf holds, and a return of a
@@ -1761,6 +1809,11 @@ An unknown path under `/api/v1` is a JSON `404` with the error envelope of
 | `OIDC_CLIENT_SECRET` | `<from kanidm>` | secret auth (confidential client) |
 | `OIDC_SCOPES` | `openid profile groups_name` (default) | space-separated; must include a groups scope (`groups_name`, `groups` or `groups_spn`) or the token carries no group list |
 | `OIDC_ADMIN_GROUP` | *(unset)* | optional Kanidm group whose members may write (§4.1/§5.3), bare name like `cosas_admin`; works with the `groups`, `groups_name` and `groups_spn` scopes. Unset = anyone the IdP lets in is an admin |
+| `OIDC_APP_CLIENT_ID` | `r00thouse` | public Kanidm client used by the Android app; its access tokens are introspected, not trusted as `cosas_` tokens |
+| `OIDC_APP_ISSUER` | *(unset)* | exact per-client issuer, e.g. `https://idm.<domain>/oauth2/openid/r00thouse`; strongly recommended so a token from another client cannot pass |
+| `OIDC_APP_READ_SCOPE` | `cosas_read` | Kanidm scope mapped to `role=member, scope=read` |
+| `OIDC_APP_ADMIN_SCOPE` | `cosas_admin` | Kanidm supplemental scope mapped to `role=admin, scope=write` |
+| `OIDC_APP_INTROSPECTION_URL` | *(discovered)* | optional override; otherwise the discovery document's `introspection_endpoint` |
 | `TRUST_PROXY` | `0` / `1` | `1` → trust `X-Forwarded-For` and `X-Forwarded-Proto` |
 | `API_CORS_ORIGINS` | *(optional)* | comma-separated origins (or `*`) allowed to call `/api/v1` from a browser. Unset = no CORS headers, same-origin only (§8.12). |
 | `LOG_LEVEL` | `info` | `debug` in dev |

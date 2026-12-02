@@ -8,13 +8,20 @@ import { createECDH, createHash, createPrivateKey, createPublicKey, randomBytes,
 const PORT = Number(process.env.PORT || 9010);
 const CLIENT_ID = process.env.MOCK_CLIENT_ID || "cosas";
 const CLIENT_SECRET = process.env.MOCK_CLIENT_SECRET || "dev-client-secret";
+const APP_CLIENT_ID = process.env.MOCK_APP_CLIENT_ID || "r00thouse";
+const APP_REDIRECT_URI = process.env.MOCK_APP_REDIRECT_URI || "r00thouse://oidc/callback";
 const MOCK_PUBLIC_URL = (process.env.MOCK_PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/+$/, "");
 const MODE = process.env.MOCK_MODE || "ok";
-// Kanidm puts the client id into the issuer path; the app compares `iss` to this.
-const ISSUER = `${MOCK_PUBLIC_URL}/oauth2/openid/${CLIENT_ID}`;
 // What the app container uses server-to-server; defaults to the public URL for local runs.
 const INTERNAL_URL = (process.env.MOCK_INTERNAL_URL || MOCK_PUBLIC_URL).replace(/\/+$/, "");
 const PUBLIC_URL = MOCK_PUBLIC_URL;
+// Kanidm puts the client id into the issuer path; the app compares `iss` to this.
+const issuerFor = (clientId) => `${MOCK_PUBLIC_URL}/oauth2/openid/${clientId}`;
+const ISSUER = issuerFor(CLIENT_ID);
+const CLIENTS = new Map([
+  [CLIENT_ID, { id: CLIENT_ID, secret: CLIENT_SECRET, public: false, issuer: ISSUER, scopes: ["openid", "profile", "groups_name"] }],
+  [APP_CLIENT_ID, { id: APP_CLIENT_ID, secret: null, public: true, issuer: issuerFor(APP_CLIENT_ID), scopes: ["openid", "profile", "cosas_read"] }],
+]);
 // `?as=member` at the authorization step issues a token without the admin role, so
 // the read-only path (SPEC.md §4.1) can be tried by hand.
 const USERS = {
@@ -43,8 +50,10 @@ const jwk = { ...publicKey.export({ format: "jwk" }), kid: "mock-1", alg: "ES256
 
 /** code -> { challenge, redirect_uri, created, user } — in memory, single use, 60 s TTL */
 const codes = new Map();
-/** access_token -> user, so /userinfo can serve the profile claims like Kanidm does. */
+/** access_token -> { user, scopes, client, iat, exp }, so /userinfo and introspection work. */
 const accessTokens = new Map();
+/** refresh_token -> { user, scopes, client } */
+const refreshTokens = new Map();
 
 const b64url = (buf) => Buffer.from(buf).toString("base64url");
 const json = (res, status, body) => {
@@ -64,9 +73,8 @@ function jwt(claims) {
   return `${input}.${b64url(sig)}`;
 }
 
-function discovery(req) {
-  // Kanidm publishes ONE issuer; the app verifies `iss` against it. Kanidm tokens also
-  // carry the host the browser used, so a host-less path must behave the same.
+function discovery(client) {
+  // Kanidm publishes one issuer per client; the app verifies `iss` against it.
   //
   // Two base URLs on purpose (dev only): the browser reaches us at :9010 through the
   // published port, while the app container reaches us as mock-idp:9010. Endpoints the
@@ -74,26 +82,42 @@ function discovery(req) {
   const base = PUBLIC_URL;
   const internal = INTERNAL_URL;
   return {
-    issuer: ISSUER,
-    authorization_endpoint: `${base}/oauth2/openid/${CLIENT_ID}/ui/oauth2`,
+    issuer: client.issuer,
+    authorization_endpoint: `${base}/oauth2/openid/${client.id}/ui/oauth2`,
     token_endpoint: `${internal}/oauth2/token`,
-    userinfo_endpoint: `${internal}/oauth2/openid/${CLIENT_ID}/userinfo`,
-    jwks_uri: `${internal}/oauth2/openid/${CLIENT_ID}/public_key.jwk`,
+    userinfo_endpoint: `${internal}/oauth2/openid/${client.id}/userinfo`,
+    jwks_uri: `${internal}/oauth2/openid/${client.id}/public_key.jwk`,
+    introspection_endpoint: `${internal}/oauth2/token/introspect`,
+    revocation_endpoint: `${internal}/oauth2/token/revoke`,
     response_types_supported: ["code"],
-    grant_types_supported: ["authorization_code"],
+    grant_types_supported: ["authorization_code", "refresh_token"],
     code_challenge_methods_supported: ["S256"],
-    token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"],
+    token_endpoint_auth_methods_supported: client.public ? ["none"] : ["client_secret_basic", "client_secret_post"],
+    introspection_endpoint_auth_methods_supported: ["none"],
     id_token_signing_alg_values_supported: ["ES256"],
-    scopes_supported: ["openid", "profile", "email"],
+    scopes_supported: client.scopes,
   };
+}
+
+/** Kanidm adds supplemental scopes by group; the mock does the same for the app client. */
+function grantedScopes(client, user, requested) {
+  const scopes = requested.filter((scope) => client.scopes.includes(scope) || scope === "openid" || scope === "profile");
+  if (client.id === APP_CLIENT_ID && user.role === "admin" && !scopes.includes("cosas_admin")) {
+    scopes.push("cosas_admin");
+  }
+  return scopes;
 }
 
 function authorize(res, q) {
   const mode = q.get("as");
   const user = userFor(q);
+  const client = CLIENTS.get(q.get("client_id") || "");
   const state = q.get("state") || "";
   const redirect = q.get("redirect_uri") || "";
-  if (!/^https?:\/\//.test(redirect)) return text(res, 400, "text/plain", "mock idp: redirect_uri required");
+  if (!client) return text(res, 400, "text/plain", "mock idp: unknown client_id");
+  if (client.public ? redirect !== APP_REDIRECT_URI : !/^https?:\/\//.test(redirect)) {
+    return text(res, 400, "text/plain", "mock idp: redirect_uri required");
+  }
 
   if (mode === "error") return text(res, 400, "text/html; charset=utf-8", "<p>mock idp: simulated error</p>");
   if (mode === "denied") {
@@ -103,18 +127,18 @@ function authorize(res, q) {
     return res.end();
   }
   if (q.get("response_type") !== "code") return text(res, 400, "text/plain", "mock idp: response_type must be code");
-  if (q.get("client_id") !== CLIENT_ID) return text(res, 400, "text/plain", "mock idp: unknown client_id");
   if (!q.get("code_challenge")) return text(res, 400, "text/plain", "mock idp: PKCE code_challenge required");
   if (q.get("code_challenge_method") !== "S256") return text(res, 400, "text/plain", "mock idp: PKCE method must be S256");
 
   const code = randomBytes(24).toString("base64url");
-  const scopes = (q.get("scope") || "").split(/\s+/).filter(Boolean);
+  const requested = (q.get("scope") || "").split(/\s+/).filter(Boolean);
   codes.set(code, {
     challenge: q.get("code_challenge"),
     redirect_uri: redirect,
     created: Date.now(),
     user,
-    scopes,
+    client,
+    scopes: grantedScopes(client, user, requested),
   });
   const loc = `${redirect}?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`;
   // Stands in for Kanidm's login + consent page, which a human completes with their
@@ -124,23 +148,63 @@ function authorize(res, q) {
   res.end();
 }
 
-async function tokenBody(req, res, body) {
-  if (MODE === "wrong-secret") return json(res, 401, { error: "invalid_client" });
-  const auth = req.headers.authorization || "";
-  if (!auth.startsWith("Basic ")) return json(res, 401, { error: "invalid_client" });
-  const decoded = Buffer.from(auth.slice(6), "base64").toString("utf8");
-  const sep = decoded.indexOf(":");
-  if (sep < 0) return json(res, 401, { error: "invalid_client" });
-  const id = decodeURIComponent(decoded.slice(0, sep));
-  const secret = decodeURIComponent(decoded.slice(sep + 1));
-  if (id !== CLIENT_ID || secret !== CLIENT_SECRET) return json(res, 401, { error: "invalid_client" });
+function issueTokens(res, client, user, scopes) {
+  const now = Math.floor(Date.now() / 1000);
+  const exp = now + 300;
+  const accessToken = randomBytes(24).toString("base64url");
+  const refreshToken = randomBytes(24).toString("base64url");
+  accessTokens.set(accessToken, { user, scopes, client, iat: now, exp });
+  refreshTokens.set(refreshToken, { user, scopes, client });
+  json(res, 200, {
+    access_token: accessToken,
+    refresh_token: refreshToken,
+    token_type: "Bearer",
+    expires_in: 300,
+    scope: scopes.join(" "),
+    // Protocol claims only: profile and group claims live in /userinfo, which is where
+    // Kanidm may put them (the app merges both, SPEC.md §5.3).
+    id_token: jwt({ iss: client.issuer, sub: user.sub, aud: client.id, iat: now, exp }),
+  });
+}
 
+async function tokenBody(req, res, body) {
   const form = new URLSearchParams(body);
-  if (form.get("grant_type") !== "authorization_code") return json(res, 400, { error: "unsupported_grant_type" });
+  const auth = req.headers.authorization || "";
+  let id = form.get("client_id") || "";
+  let secret = form.get("client_secret") || "";
+  if (auth.startsWith("Basic ")) {
+    const decoded = Buffer.from(auth.slice(6), "base64").toString("utf8");
+    const sep = decoded.indexOf(":");
+    if (sep < 0) return json(res, 401, { error: "invalid_client" });
+    id = decodeURIComponent(decoded.slice(0, sep));
+    secret = decodeURIComponent(decoded.slice(sep + 1));
+  }
+  const client = CLIENTS.get(id);
+  if (!client) return json(res, 401, { error: "invalid_client" });
+  if (!client.public) {
+    if (MODE === "wrong-secret" || secret !== client.secret) {
+      return json(res, 401, { error: "invalid_client" });
+    }
+  }
+
+  const grant = form.get("grant_type");
+  if (grant === "refresh_token") {
+    const refresh = form.get("refresh_token") || "";
+    const tx = refreshTokens.get(refresh);
+    refreshTokens.delete(refresh);
+    if (!tx || tx.client.id !== client.id) {
+      return json(res, 400, { error: "invalid_grant", error_description: "unknown refresh token" });
+    }
+    return issueTokens(res, client, tx.user, tx.scopes);
+  }
+  if (grant !== "authorization_code") return json(res, 400, { error: "unsupported_grant_type" });
+
   const code = form.get("code") || "";
   const tx = codes.get(code);
   codes.delete(code); // single use
-  if (!tx) return json(res, 400, { error: "invalid_grant", error_description: "unknown code" });
+  if (!tx || tx.client.id !== client.id) {
+    return json(res, 400, { error: "invalid_grant", error_description: "unknown code" });
+  }
   if (Date.now() - tx.created > 60_000) return json(res, 400, { error: "invalid_grant", error_description: "expired" });
   if ((form.get("redirect_uri") || "") !== tx.redirect_uri) {
     return json(res, 400, { error: "invalid_grant", error_description: "redirect_uri mismatch" });
@@ -150,22 +214,7 @@ async function tokenBody(req, res, body) {
     return json(res, 400, { error: "invalid_grant", error_description: "PKCE verification failed" });
   }
 
-  const now = Math.floor(Date.now() / 1000);
-  const user = tx.user;
-  const accessToken = randomBytes(24).toString("base64url");
-  const granted = tx.scopes || [];
-  accessTokens.set(accessToken, { user, scopes: granted });
-  json(res, 200, {
-    access_token: accessToken,
-    token_type: "Bearer",
-    expires_in: 300,
-    scope: granted.join(" "),
-    // Protocol claims only: profile and group claims live in /userinfo, which is where
-    // Kanidm may put them (the app merges both, SPEC.md §5.3). The `groups` value is a
-    // real group name and NOT literally "admin", and the member user carries an explicit
-    // `roles` claim — that is how the read-only path is forced (SPEC.md §4.1).
-    id_token: jwt({ iss: ISSUER, sub: user.sub, aud: CLIENT_ID, iat: now, exp: now + 300 }),
-  });
+  issueTokens(res, client, tx.user, tx.scopes || []);
 }
 
 createServer((req, res) => {
@@ -173,32 +222,71 @@ createServer((req, res) => {
   const p = url.pathname;
 
   if (req.method === "GET" && p === "/healthz") return text(res, 200, "text/plain", "ok");
-  if (req.method === "GET" && p === `/oauth2/openid/${CLIENT_ID}/.well-known/openid-configuration`) {
-    return json(res, 200, discovery(req));
-  }
-  if (req.method === "GET" && p === `/oauth2/openid/${CLIENT_ID}/public_key.jwk`) return json(res, 200, { keys: [jwk] });
-  if (req.method === "GET" && p === `/oauth2/openid/${CLIENT_ID}/ui/oauth2`) return authorize(res, url.searchParams);
-  if (req.method === "GET" && p === `/oauth2/openid/${CLIENT_ID}/userinfo`) {
-    const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
-    const entry = accessTokens.get(token);
-    if (!entry) return json(res, 401, { error: "invalid_token" });
-    const { user, scopes } = entry;
-    // Kanidm only adds the group claim when the client *requested* a group scope, so the
-    // mock does the same: forgetting OIDC_SCOPES=...groups_name fails here, not in prod.
-    const wantsGroups = scopes.some((s) => s === "groups" || s === "groups_name" || s === "groups_spn");
-    return json(res, 200, {
-      sub: user.sub,
-      preferred_username: user.name,
-      name: user.name,
-      scopes: scopes.join(" "),
-      ...(wantsGroups ? { groups: [user.role === "admin" ? ADMIN_GROUP : "inventory_users"] } : {}),
-      ...(user.role === "admin" ? {} : { roles: ["member"] }),
-    });
+  let m = p.match(/^\/oauth2\/openid\/([^/]+)\/(.+)$/);
+  if (req.method === "GET" && m && CLIENTS.has(m[1])) {
+    const client = CLIENTS.get(m[1]);
+    const rest = m[2];
+    if (rest === ".well-known/openid-configuration") return json(res, 200, discovery(client));
+    if (rest === "public_key.jwk") return json(res, 200, { keys: [jwk] });
+    if (rest === "ui/oauth2") return authorize(res, url.searchParams);
+    if (rest === "userinfo") {
+      const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+      const entry = accessTokens.get(token);
+      if (!entry) return json(res, 401, { error: "invalid_token" });
+      const { user, scopes } = entry;
+      // Kanidm only adds the group claim when the client *requested* a group scope, so the
+      // mock does the same: forgetting OIDC_SCOPES=...groups_name fails here, not in prod.
+      const wantsGroups = scopes.some((s) => s === "groups" || s === "groups_name" || s === "groups_spn");
+      return json(res, 200, {
+        sub: user.sub,
+        preferred_username: user.name,
+        name: user.name,
+        scopes: scopes.join(" "),
+        ...(wantsGroups ? { groups: [user.role === "admin" ? ADMIN_GROUP : "inventory_users"] } : {}),
+        ...(user.role === "admin" ? {} : { roles: ["member"] }),
+      });
+    }
   }
   if (req.method === "POST" && p === "/oauth2/token") {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => tokenBody(req, res, body));
+    return;
+  }
+  if (req.method === "POST" && p === "/oauth2/token/introspect") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const token = new URLSearchParams(body).get("token") || "";
+      const entry = accessTokens.get(token);
+      if (!entry) return json(res, 200, { active: false });
+      const { user, scopes, client, iat, exp } = entry;
+      const username = user.name;
+      return json(res, 200, {
+        active: true,
+        scope: scopes.join(" "),
+        client_id: client.id,
+        username,
+        token_type: "Bearer",
+        iat,
+        exp,
+        nbf: iat,
+        sub: user.sub,
+        aud: client.id,
+        iss: client.issuer,
+        jti: randomBytes(8).toString("base64url"),
+      });
+    });
+    return;
+  }
+  if (req.method === "POST" && p === "/oauth2/token/revoke") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const token = new URLSearchParams(body).get("token") || "";
+      refreshTokens.delete(token);
+      json(res, 200, {});
+    });
     return;
   }
   json(res, 404, { error: "not_found", path: p });

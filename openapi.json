@@ -58,7 +58,7 @@
       "bearer": {
         "type": "http",
         "scheme": "bearer",
-        "bearerFormat": "cosas_<43 base64url chars>"
+        "bearerFormat": "cosas_<43 base64url chars> or a Kanidm access token from the r00thouse app"
       }
     },
     "parameters": {
@@ -239,6 +239,16 @@
       },
       "Validation": {
         "description": "A field is missing, out of range or the wrong type; `error.fields` names it.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "IdpUnavailable": {
+        "description": "A personal Kanidm access token could not be introspected because the identity provider is unreachable.",
         "content": {
           "application/json": {
             "schema": {
@@ -1029,10 +1039,15 @@
                       "type": "string",
                       "enum": [
                         "token",
-                        "session"
+                        "session",
+                        "oidc"
                       ]
                     },
                     "id": {},
+                    "sub": {
+                      "type": "string",
+                      "description": "Kanidm subject for a personal token."
+                    },
                     "name": {
                       "type": "string"
                     },
@@ -1049,6 +1064,11 @@
                         "admin",
                         "member"
                       ]
+                    },
+                    "expires_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "Present for a personal Kanidm token."
                     }
                   }
                 }
@@ -1057,6 +1077,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/IdpUnavailable"
           }
         }
       }

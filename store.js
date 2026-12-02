@@ -62,6 +62,7 @@ export function createStore(db, { log } = {}) {
         updated_at    = excluded.updated_at`),
     memberById: db.prepare("SELECT * FROM members WHERE id = ?"),
     memberBySub: db.prepare("SELECT * FROM members WHERE sub = ?"),
+    touchMember: db.prepare("UPDATE members SET last_login_at = ?, updated_at = ? WHERE sub = ?"),
   };
 
   function audit(code, action, actor, before, after, at) {
@@ -513,6 +514,17 @@ export function createStore(db, { log } = {}) {
   const memberById = (id) => stmt.memberById.get(Number(id)) || null;
   const memberBySub = (sub) => stmt.memberBySub.get(String(sub)) || null;
 
+  /**
+   * Refresh `last_login_at` for an app user without overwriting the profile a
+   * web login may have set. Returns null when the person has no member row yet.
+   */
+  function touchMember(sub, now = nowIso()) {
+    const key = String(sub ?? "").trim();
+    if (!key) return null;
+    stmt.touchMember.run(now, now, key);
+    return stmt.memberBySub.get(key) || null;
+  }
+
   /** One page of members (§8.15), name order; `q` matches name or username. */
   function listMembers(opts = {}) {
     const where = [];
@@ -665,6 +677,7 @@ export function createStore(db, { log } = {}) {
     auditOfItem,
     // Members (§8.15).
     upsertMember,
+    touchMember,
     memberById,
     memberBySub,
     listMembers,

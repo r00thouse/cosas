@@ -194,6 +194,22 @@ export class OidcClient {
     };
   }
 
+  /**
+   * RFC 7662 introspection for a token issued to another client (the Android
+   * app). Kanidm does not require client authentication here; sending no
+   * credentials also keeps this working when the app client has none.
+   */
+  async introspect(token) {
+    await this.ensureDiscovery();
+    const url = this.cfg.oidcAppIntrospectionUrl || this.discovery.introspection_endpoint;
+    if (!url) throw new OidcError("no_introspection_endpoint");
+    return fetchJson(url, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token, token_type_hint: "access_token" }).toString(),
+    });
+  }
+
   /** userinfo is optional: missing endpoint, bad token or a 5xx all mean "no extra claims". */
   async tryUserinfo(accessToken) {
     if (!accessToken) return null;

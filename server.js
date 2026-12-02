@@ -14,6 +14,7 @@ import { loadConfig } from "./config.js";
 import { openDb, log } from "./db/index.js";
 import { createStore, Conflict, STATUSES, QTY_MODES, AUDIT_ACTIONS } from "./store.js";
 import { createTokens, SCOPES } from "./tokens.js";
+import { createAppTokens } from "./appTokens.js";
 import { createApi } from "./api.js";
 import { normalize as normalizeCode, parse as parseCode, normalizeScan } from "./code.js";
 import { parseSheetQuery, sheetCodes, freshCode, stickerUrl } from "./codes.js";
@@ -1208,9 +1209,27 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
   // client sends them as `Authorization: Bearer cosas_…` to `/api/v1`.
   const tokens = createTokens(db);
 
+  // SPEC.md §4.2: the Android app is a public OIDC client. Its Kanidm access
+  // token is introspected on each cache miss, then treated as a personal
+  // principal. A web login already created the member row; an app-only login
+  // creates it here so the 30-day borrowing rule has a last_login_at.
+  const appTokens = createAppTokens(cfg, {
+    introspect: (token) => oidc.introspect(token),
+    log,
+    now,
+    onLogin(principal) {
+      const at = new Date(now()).toISOString();
+      if (store.memberBySub(principal.sub)) {
+        store.touchMember(principal.sub, at);
+      } else {
+        store.upsertMember({ sub: principal.sub, username: principal.name, displayName: principal.name, now: at });
+      }
+    },
+  });
+
   // SPEC.md §8.12. The JSON API is a sibling of the page routes: it is matched
   // before `dispatch`, so no CSRF token or HTML error page applies to it.
-  const api = createApi(cfg, { db, store, tokens, log, sessionOf: (req) => sessions.read(req), readForm, now });
+  const api = createApi(cfg, { db, store, tokens, appTokens, log, sessionOf: (req) => sessions.read(req), readForm, now });
 
   const server = createServer((req, res) => {
     const rid = randomUUID().slice(0, 8);
