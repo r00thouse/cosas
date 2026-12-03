@@ -130,7 +130,7 @@ resulting Kanidm **access token**. It cannot keep a secret, so it uses a separat
 issuer, JWKS and audience per client.
 
 ```bash
-kanidm system oauth2 create-public r00thouse "r00thouse Android" "https://cosas.<domain>"
+kanidm system oauth2 create-public r00thouse "Cuenta LaOtraRed" "https://cosas.<domain>"
 kanidm system oauth2 add-redirect-url r00thouse "r00thouse://oidc/callback"
 kanidm system oauth2 update-scope-map r00thouse inventory_users openid profile cosas_read
 
