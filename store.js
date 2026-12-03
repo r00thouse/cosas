@@ -307,6 +307,20 @@ export function createStore(db, { log } = {}) {
     return map;
   }
 
+  /**
+   * item_id -> photo rows in display order (id, name, position, created_at).
+   * One query, so an item list can carry every photo URL without N+1.
+   */
+  function photosByItem() {
+    const map = new Map();
+    for (const r of db.prepare("SELECT item_id, id, name, position, created_at FROM item_photos ORDER BY item_id, position, id").all()) {
+      const list = map.get(r.item_id);
+      if (list) list.push(r);
+      else map.set(r.item_id, [r]);
+    }
+    return map;
+  }
+
   /** item_id -> {id, name} of its first photo, the main one shown in the list (§8.4). */
   function photoHeads() {
     const map = new Map();
@@ -663,6 +677,7 @@ export function createStore(db, { log } = {}) {
     removePhoto,
     photoNames,
     photoNamesByItem,
+    photosByItem,
     photoHeads,
     photoCounts,
     softDelete,

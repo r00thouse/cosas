@@ -858,6 +858,7 @@ test("api: anonymous callers get JSON 401, and the index needs no token", async 
   assert.equal(index.json.scope, null, "anonymous index says so");
   assert.match(index.json.docs, /\/api\/v1\/docs$/);
   assert.ok(index.json.capabilities.includes("main-photo"), "clients can detect the main-photo field");
+  assert.ok(index.json.capabilities.includes("item-photos"), "clients can detect the full photo list on items");
   assert.ok(index.json.capabilities.includes("public-item"), "clients can detect the keyless item read");
 
   const health = await anon("/health");
@@ -977,6 +978,7 @@ test("api: a write token registers, edits, counts, rebinds and deletes an item",
   assert.equal(pub.json.item.serial, undefined);
   assert.equal(pub.json.item.notes, undefined);
   assert.equal(pub.json.item.main_photo_url, undefined);
+  assert.equal(pub.json.item.photos, undefined, "the public shape exposes no photo URLs");
   assert.equal((await api("cosas_nonsense")(`/items/${item.code}`)).status, 401, "a bad token is not anonymous");
   assert.equal((await anon("/items")).status, 401, "the list still needs a credential");
 
@@ -1052,6 +1054,7 @@ test("api: photos upload as multipart or as a data URL, and download as bytes", 
   const photoId = dataUrl.json.photos[0].id;
   assert.match(dataUrl.json.photos[0].url, new RegExp(`/api/v1/items/${code.toLowerCase()}/photos/${photoId}$`));
   assert.equal(dataUrl.json.item.main_photo_url, dataUrl.json.photos[0].url, "the first photo is the main one");
+  assert.deepEqual(dataUrl.json.item.photos, dataUrl.json.photos, "the item carries every photo URL");
 
   const list = await call(`/items/${code}/photos`);
   assert.equal(list.json.photos.length, 1);
@@ -1068,6 +1071,8 @@ test("api: photos upload as multipart or as a data URL, and download as bytes", 
   assert.equal(uploaded.status, 201);
   assert.equal(uploaded.json.photos.length, 2, "one request can carry several photos");
   assert.equal(uploaded.json.item.main_photo_url, dataUrl.json.photos[0].url, "adding photos does not change the main one");
+  assert.equal(uploaded.json.item.photos.length, 3, "the item lists all photos in display order");
+  assert.equal(uploaded.json.item.photos[0].id, photoId, "the new photos follow the existing one");
 
   assert.equal((await call(`/items/${code}/photos`, jsonBody({ photo: "not-a-data-url" }))).status, 422);
   assert.equal((await call(`/items/${code}/photos/999999`, { method: "DELETE" })).status, 404);
@@ -1075,8 +1080,11 @@ test("api: photos upload as multipart or as a data URL, and download as bytes", 
   assert.equal((await call(`/items/${code}/photos/${photoId}`)).status, 404);
   const afterDelete = await call(`/items/${code}`);
   assert.equal(afterDelete.json.item.main_photo_url, uploaded.json.photos[0].url, "the next photo becomes the main one");
+  assert.equal(afterDelete.json.item.photos.length, 2);
+  assert.equal(afterDelete.json.item.photos[0].url, uploaded.json.photos[0].url);
   const listed = await call(`/items?q=${encodeURIComponent("Con foto")}`);
   assert.equal(listed.json.items[0].main_photo_url, uploaded.json.photos[0].url, "the list carries the same main photo");
+  assert.deepEqual(listed.json.items[0].photos, afterDelete.json.item.photos, "the list carries every photo URL");
 });
 
 test("api: bulk updates, filters, pagination and CSV match the web app", async () => {

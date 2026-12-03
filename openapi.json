@@ -380,6 +380,13 @@
             "nullable": true,
             "description": "API URL of the first photo in display order, or null when the item has none."
           },
+          "photos": {
+            "type": "array",
+            "description": "Every photo in display order, main photo first. Present on authenticated item responses; each url needs the same token as the photo bytes.",
+            "items": {
+              "$ref": "#/components/schemas/Photo"
+            }
+          },
           "deleted": {
             "type": "boolean"
           },

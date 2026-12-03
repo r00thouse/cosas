@@ -80,15 +80,10 @@ export function createApi(cfg, { db, store, tokens, appTokens = null, log, sessi
     };
   }
 
-  function itemJson(row, photoCount = null, mainPhoto = undefined) {
+  function itemJson(row, photoRows = null) {
     if (!row) return null;
-    let count = photoCount;
-    let head = mainPhoto;
-    if (count === null || head === undefined) {
-      const photos = store.photosOf(row.id);
-      if (count === null) count = photos.length;
-      if (head === undefined) head = photos[0] || null;
-    }
+    const photos = photoRows === null ? store.photosOf(row.id) : photoRows;
+    const head = photos[0] || null;
     return {
       id: row.id,
       code: row.code,
@@ -107,8 +102,9 @@ export function createApi(cfg, { db, store, tokens, appTokens = null, log, sessi
       qty_mode: row.qty_mode,
       qty: row.qty,
       notes: row.notes,
-      photo_count: count,
+      photo_count: photos.length,
       main_photo_url: head ? photoUrl(row, head.id) : null,
+      photos: photos.map((p) => photoJson(row, p)),
       deleted: Boolean(row.deleted_at),
       deleted_at: row.deleted_at || null,
       created_at: row.created_at,
@@ -398,7 +394,7 @@ export function createApi(cfg, { db, store, tokens, appTokens = null, log, sessi
         auth: "Authorization: Bearer cosas_…",
         scope: principal ? principal.scope : null,
         // Additive hints for clients that need a newer server than this one.
-        capabilities: ["members", "member-leases", "kiosk-open-leases", "setup-qr", "main-photo", "public-item"],
+        capabilities: ["members", "member-leases", "kiosk-open-leases", "setup-qr", "main-photo", "item-photos", "public-item"],
         endpoints: {
           items: ["GET /api/v1/items", "POST /api/v1/items", "GET /api/v1/items/:code", "PATCH /api/v1/items/:code", "DELETE /api/v1/items/:code"],
           actions: ["POST /api/v1/items/:code/status", "POST /api/v1/items/:code/qty", "POST /api/v1/items/:code/rebind", "POST /api/v1/items/:code/restore"],
@@ -579,7 +575,7 @@ export function createApi(cfg, { db, store, tokens, appTokens = null, log, sessi
           throw e;
         }
         log("info", "item.register", { code: item.code, actor: principal.sub, via: "api" });
-        return send(res, 201, { item: itemJson(item, 0, null) }, { location: `${API_PREFIX}/items/${item.code.toLowerCase()}` });
+        return send(res, 201, { item: itemJson(item, []) }, { location: `${API_PREFIX}/items/${item.code.toLowerCase()}` });
       }
       if (seg.length >= 2) return itemRoutes(req, res, url, principal, seg, m);
     }
@@ -728,10 +724,9 @@ export function createApi(cfg, { db, store, tokens, appTokens = null, log, sessi
     if (url.searchParams.get("for_sale") === "1") opts.forSale = true;
     const total = store.countFiltered(opts);
     const rows = store.listLive({ ...opts, limit: perPage, offset: (page - 1) * perPage });
-    const counts = store.photoCounts();
-    const heads = store.photoHeads();
+    const photos = store.photosByItem();
     return send(res, 200, {
-      items: rows.map((r) => itemJson(r, counts.get(r.id) || 0, heads.get(r.id) || null)),
+      items: rows.map((r) => itemJson(r, photos.get(r.id) || [])),
       page,
       per_page: perPage,
       total,

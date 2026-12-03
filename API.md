@@ -115,6 +115,13 @@ A list answer:
       "notes": "",
       "photo_count": 1,
       "main_photo_url": "https://inventory.example.org/api/v1/items/2h000000nf6h9ssf/photos/7",
+      "photos": [
+        {
+          "id": 7,
+          "url": "https://inventory.example.org/api/v1/items/2h000000nf6h9ssf/photos/7",
+          "created_at": "2026-03-02T18:11:04.221Z"
+        }
+      ],
       "deleted": false,
       "deleted_at": null,
       "created_at": "2026-03-02T18:11:04.221Z",
@@ -138,6 +145,7 @@ A list answer:
 | `code_pretty` | The same code in `XXXX-XXXX-XXXX-XXXX`, for printing and logs. |
 | `sticker_url` | Where a scan lands: `<origin>/r/<lowercase code>`. |
 | `main_photo_url` | API URL for the item's first photo, or `null` when it has none. Needs the same token as the photo bytes. |
+| `photos` | Every photo in display order as `{id, url, created_at}`, main photo first. Authenticated item responses only; `url` needs the same token as the photo bytes. |
 | `status` | `available`, `in_use`, `broken`, `missing`. |
 | `qty_mode` | `count` (a number of things) or `bin` (a bin, `qty` is the count inside). |
 | `for_sale` | Boolean. `true` also publishes the item in the anonymous shop window on `/`. |
@@ -201,8 +209,8 @@ admin **browser session**; a token is always refused there.
 | `DELETE` | `/tokens/:id` | Revoke a token (admin session). |
 
 The index at `GET /` also carries a `capabilities` array — `members`,
-`member-leases`, `kiosk-open-leases`, `setup-qr`, `main-photo` — so a client can tell
-whether this server supports a feature before it uses it.
+`member-leases`, `kiosk-open-leases`, `setup-qr`, `main-photo`, `item-photos` — so a
+client can tell whether this server supports a feature before it uses it.
 
 ### GET /items
 
@@ -328,10 +336,11 @@ curl -s "$COSAS/items/$CODE/photos/$ID" -H "Authorization: Bearer $COSAS_TOKEN" 
 ```
 
 `GET /items/:code/photos` returns display order, so its first entry is the main photo.
-The photo list is also available on the item as `photo_count`. The item's first photo
-in display order is its **main photo**: `main_photo_url` is that photo's API URL, or
-`null` when there are none. Reordering in the web app changes it without changing the
-item code.
+The item's first photo in display order is its **main photo**: `main_photo_url` is that
+photo's API URL, or `null` when there are none. Every authenticated item response —
+detail, list, create, edit, loan and photo upload — also carries the full `photos`
+array in that same order, so a client can fetch every URL in one request. Reordering
+in the web app changes the order without changing the item code.
 
 ### Loans
 
