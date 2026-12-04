@@ -29,7 +29,7 @@ function cropTemplate(c) {
 </template>`;
 }
 
-const NAV_SECTION = { list: "home", item: "home", gone: "home", taken: "home", add: "add", register: "add", codes: "codes", tokens: "tokens", leases: "leases", audit: "audit" };
+const NAV_SECTION = { list: "home", item: "home", gone: "home", taken: "home", add: "add", register: "add", codes: "codes", tokens: "tokens", leases: "leases", events: "events", event: "events", scan: "events", audit: "audit" };
 
 export function pageCtx(t, lang, session) {
   return { t, lang, session, member: Boolean(session) };
@@ -63,6 +63,7 @@ ${cropper ? raw(`<link rel="stylesheet" href="${asset("/vendor/cropper.css")}">`
   <nav class="nav-main">
     ${admin ? html`<a class="nav-add" href="/add"${current("add")}>${t("nav.add")}</a>` : raw("")}
     <a href="/"${current("home")}>${t("nav.home")}</a>
+    ${member ? html`<a href="/events"${current("events")}>${t("nav.events")}</a>` : raw("")}
     ${admin ? html`<a href="/codes"${current("codes")}>${t("nav.print")}</a><a href="/export.csv">${t("nav.export")}</a><a href="/leases"${current("leases")}>${t("nav.leases")}${c.overdueLeases ? html` <span class="badge bad">${c.overdueLeases}</span>` : raw("")}</a><a href="/audit"${current("audit")}>${t("nav.audit")}</a><a href="/admin/tokens"${current("tokens")}>${t("nav.tokens")}</a>` : raw("")}
   </nav>
   <nav class="nav-account">
@@ -265,7 +266,7 @@ export const paddedCode = (input) => {
 
 // ------------------------------------------------- public view / action sheet (§8.3)
 
-export function itemPage(c, { code, item, photos = [], missingPhotoIds = new Set(), flash, errors, editing, confirm, leases = [], leaseHistory = [], leaseError = null, audit = [] }) {
+export function itemPage(c, { code, item, photos = [], missingPhotoIds = new Set(), flash, errors, editing, confirm, leases = [], leaseHistory = [], leaseError = null, eventHold = null, eventHistory = [], audit = [] }) {
   const { t, admin } = c;
   const publicPart = html`
 <h1>${item.name || item.category || prettyCode(code)}</h1>
@@ -279,9 +280,12 @@ export function itemPage(c, { code, item, photos = [], missingPhotoIds = new Set
     : raw("")}
   ${item.leaseable ? html`<dt>${t("item.leaseable")}</dt><dd>${t("item.leaseable_yes")}</dd>` : raw("")}
 </dl>`;
+  // §8.14a: a reserved/out item belongs to its event, not the loan shelf. Hide the
+  // lease form while the hold is open and show where the item went instead.
+  const eventPart = c.member && eventHold ? eventHoldPanel(c, eventHold, eventHistory) : raw("");
   // §8.14: the lease panel is for anyone signed in — a member's phone is the main
   // way a loan starts — while closing a loan stays with the tablet and admins.
-  const leasePart = c.member && item.leaseable ? leasePanel(c, item, code, leases, leaseHistory, flash, leaseError) : raw("");
+  const leasePart = c.member && item.leaseable && !eventHold ? leasePanel(c, item, code, leases, leaseHistory, flash, leaseError) : raw("");
   let memberPart = raw("");
   if (admin) {
     memberPart = html`
@@ -328,7 +332,7 @@ ${stickerPanel(c, code)}`;
     title: item.name || prettyCode(code),
     page: "item",
     cropper: Boolean(c.admin),
-    body: html`${publicPart}${leasePart}${memberPart}${admin ? auditPanel(c, audit) : raw("")}`,
+    body: html`${publicPart}${eventPart}${leasePart}${memberPart}${admin ? auditPanel(c, audit) : raw("")}`,
   });
 }
 
@@ -389,6 +393,289 @@ ${open}
 ${form}
 ${history}
 </section>`;
+}
+
+// ------------------------------------------------------------ events (§8.14a)
+
+const eventStateKey = (state) => `event.state.${state}`;
+const eventItemStateKey = (state) => `event.item_state.${state}`;
+
+function eventStateBadge(c, state) {
+  const tone = state === "active" ? "available" : state === "cancelled" ? "bad" : state === "closed" ? "busy" : "";
+  return html`<span class="badge ${tone}">${c.t(eventStateKey(state))}</span>`;
+}
+
+/** The item page's hold box: where this item went and what happened to it. */
+function eventHoldPanel(c, hold, history = []) {
+  const { t } = c;
+  const rows = history.length
+    ? html`<ul class="loan-history">
+${history.map(
+  (r) => html`<li><a href="/events/${r.event_id}">${r.event_name}</a> · ${t(eventItemStateKey(r.state))} · ${fmtDate(c.lang, r.created_at)}${r.returned_at ? html` · ${t("event.returned_at", { when: fmtDate(c.lang, r.returned_at) })}` : raw("")}${r.lost_at ? html` · ${t("event.lost_at", { when: fmtDate(c.lang, r.lost_at) })}` : raw("")}</li>`,
+)}
+</ul>`
+    : raw("");
+  return html`<section class="panel event-hold-panel">
+<h2>${t("event.panel_title")}</h2>
+<dl class="item">
+  <dt>${t("event.detail.event")}</dt><dd><a href="/events/${hold.event_id}">${hold.event_name}</a></dd>
+  <dt>${t("event.detail.state")}</dt><dd>${eventStateBadge(c, hold.event_state)}</dd>
+  <dt>${t("event.detail.item_state")}</dt><dd>${t(eventItemStateKey(hold.state))}</dd>
+  <dt>${t("event.detail.qty")}</dt><dd>${hold.qty}</dd>
+  <dt>${t("event.detail.original_location")}</dt><dd>${hold.original_location || t("audit.empty_value")}</dd>
+  ${hold.checked_out_at ? html`<dt>${t("event.detail.checked_out")}</dt><dd>${fmtDate(c.lang, hold.checked_out_at)}</dd>` : raw("")}
+  ${hold.last_checked_at ? html`<dt>${t("event.detail.checked")}</dt><dd>${fmtDate(c.lang, hold.last_checked_at)}</dd>` : raw("")}
+  ${hold.missing_at ? html`<dt>${t("event.detail.missing")}</dt><dd><span class="badge bad">${t("event.missing_yes")}</span></dd>` : raw("")}
+</dl>
+${history.length ? html`<details><summary>${t("event.detail.history")}</summary>${rows}</details>` : raw("")}
+</section>`;
+}
+
+/** GET /events: the event list, newest first. */
+export function eventsPage(c) {
+  const { t, admin } = c;
+  const state = c.eventState || "all";
+  const q = c.eventQuery || "";
+  const rows = c.events || [];
+  const link = (wantState, wantQ, wantPage) => {
+    const u = new URLSearchParams();
+    if (wantState && wantState !== "all") u.set("state", wantState);
+    if (wantQ) u.set("q", wantQ);
+    if (wantPage > 1) u.set("page", String(wantPage));
+    const s = u.toString();
+    return s ? `/events?${s}` : "/events";
+  };
+  const tab = (want, label) =>
+    html`<a class="button${state === want ? " primary" : ""}" href="${link(want, q)}"${state === want ? raw(' aria-current="page"') : raw("")}>${label}</a>`;
+  const table = rows.length
+    ? html`<table class="list events">
+<thead><tr>
+  <th>${t("event.col_name")}</th><th>${t("event.col_when")}</th><th>${t("event.col_place")}</th>
+  <th>${t("event.col_state")}</th><th>${t("event.col_items")}</th><th>${t("event.col_missing")}</th>
+</tr></thead>
+<tbody>${rows.map(
+  (e) => html`<tr>
+  <td data-label="${t("event.col_name")}"><a href="/events/${e.id}">${e.name}</a></td>
+  <td data-label="${t("event.col_when")}">${fmtDate(c.lang, e.starts_at)} → ${fmtDate(c.lang, e.ends_at)}</td>
+  <td data-label="${t("event.col_place")}">${e.place || t("audit.empty_value")}</td>
+  <td data-label="${t("event.col_state")}">${eventStateBadge(c, e.state)}</td>
+  <td data-label="${t("event.col_items")}">${e.item_count} <span class="hint">(${t("event.col_out", { count: e.out_count })})</span></td>
+  <td data-label="${t("event.col_missing")}">${e.missing_count ? html`<span class="badge bad">${e.missing_count}</span>` : raw("")}</td>
+</tr>`,
+)}</tbody>
+</table>`
+    : html`<p class="hint">${t("event.empty")}</p>`;
+  const pager = c.eventPages > 1
+    ? html`<div class="pager">
+  ${c.eventPage > 1 ? html`<a class="button" href="${link(state, q, c.eventPage - 1)}">${t("list.prev")}</a>` : raw("")}
+  <span>${t("event.pager", { page: c.eventPage, pages: c.eventPages })}</span>
+  ${c.eventPage < c.eventPages ? html`<a class="button" href="${link(state, q, c.eventPage + 1)}">${t("list.next")}</a>` : raw("")}
+</div>`
+    : raw("");
+  const body = html`<h1>${t("event.title")}</h1>
+<p class="hint">${t("event.intro")}</p>
+${c.flash ? html`<p class="notice">${t(c.flash)}</p>` : raw("")}
+<div class="actions event-filters">
+  ${tab("all", t("event.filter_all"))}
+  ${tab("planned", t("event.state.planned"))}
+  ${tab("active", t("event.state.active"))}
+  ${tab("closed", t("event.state.closed"))}
+  ${tab("cancelled", t("event.state.cancelled"))}
+  ${admin ? html`<a class="button primary" href="/events/new">${t("event.new")}</a>` : raw("")}
+</div>
+<form class="filters" method="get" action="/events">
+  ${state !== "all" ? html`<input type="hidden" name="state" value="${state}">` : raw("")}
+  <div><label for="event-q">${t("event.search")}</label>
+    <input id="event-q" name="q" type="search" value="${q}"></div>
+  <button class="primary" type="submit">${t("event.search")}</button>
+  ${q ? html`<a class="button" href="${link(state, "", 1)}">${t("list.clean")}</a>` : raw("")}
+</form>
+${table}
+${pager}`;
+  return layout(c, { title: t("event.title"), page: "events", body });
+}
+
+/** GET/POST /events/new and /events/:id/edit. */
+export function eventFormPage(c, { event = null, values = {}, errors = {} }) {
+  const { t } = c;
+  const editing = Boolean(event);
+  const action = editing ? `/events/${event.id}/edit` : "/events/new";
+  const err = (key) => (errors[key] ? html`<p class="error">${t(errors[key])}</p>` : raw(""));
+  const body = html`<h1>${editing ? t("event.edit_title") : t("event.new_title")}</h1>
+<form class="panel event-form" method="post" action="${action}">
+${csrfField(c)}
+${err("name")}
+<label for="event-name">${t("event.field.name")}</label>
+<input id="event-name" name="name" maxlength="200" required value="${values.name || ""}" placeholder="${t("event.field.name_placeholder")}">
+<label for="event-place">${t("event.field.place")}</label>
+<input id="event-place" name="place" maxlength="200" value="${values.place || ""}" placeholder="${t("event.field.place_placeholder")}">
+${err("range")}
+<div class="row">
+  <div><label for="event-starts">${t("event.field.starts")}</label>
+    <input id="event-starts" name="starts_at" type="datetime-local" required value="${values.starts_at || ""}"></div>
+  <div><label for="event-ends">${t("event.field.ends")}</label>
+    <input id="event-ends" name="ends_at" type="datetime-local" required value="${values.ends_at || ""}"></div>
+</div>
+<label for="event-notes">${t("event.field.notes")}</label>
+<textarea id="event-notes" name="notes" maxlength="4000" rows="5">${values.notes || ""}</textarea>
+<div class="form-submit">
+  <button class="primary" type="submit">${editing ? t("event.form.save") : t("event.form.create")}</button>
+  <a class="button" href="${editing ? `/events/${event.id}` : "/events"}">${t("event.form.cancel")}</a>
+</div>
+</form>`;
+  return layout(c, { title: editing ? t("event.edit_title") : t("event.new_title"), page: "event", body });
+}
+
+/** GET /events/:id: lifecycle, item checklist and the scan entry points. */
+export function eventPage(c) {
+  const { t, admin } = c;
+  const event = c.event;
+  const items = c.eventItems || [];
+  const counts = c.eventCounts || {};
+  const active = event.state === "active";
+  const open = event.state === "planned" || active;
+  const round = event.check_started_at ? fmtDate(c.lang, event.check_started_at) : null;
+  const progress = counts.out
+    ? t("event.detail.progress", { checked: c.eventChecked || 0, out: counts.out })
+    : t("event.detail.no_out");
+  const actions = html`<div class="actions event-actions">
+  ${event.state === "planned" ? html`<a class="button" href="/events/${event.id}/edit">${t("event.detail.edit")}</a>
+    <form method="post" action="/events/${event.id}/start">${csrfField(c)}<button class="primary" type="submit">${t("event.detail.start")}</button></form>` : raw("")}
+  ${active ? html`<form method="post" action="/events/${event.id}/close">${csrfField(c)}<button class="primary" type="submit">${t("event.detail.close")}</button></form>` : raw("")}
+  ${open ? html`<form method="post" action="/events/${event.id}/cancel">${csrfField(c)}<button class="danger" type="submit">${t("event.detail.cancel")}</button></form>` : raw("")}
+</div>`;
+  const scanActions = active
+    ? html`<div class="actions event-scan-actions">
+  <a class="button primary" href="/events/${event.id}/scan?mode=out">${t("event.detail.scan_out")}</a>
+  <a class="button" href="/events/${event.id}/scan?mode=check">${t("event.detail.scan_check")}</a>
+  <a class="button" href="/events/${event.id}/scan?mode=return">${t("event.detail.scan_return")}</a>
+</div>`
+    : raw("");
+  const addForm = open && admin
+    ? html`<section class="panel event-add">
+<h2>${t("event.detail.add_title")}</h2>
+<p class="hint">${t("event.detail.add_hint")}</p>
+<form class="row" method="post" action="/events/${event.id}/items">
+${csrfField(c)}
+<div><label for="event-code">${t("event.detail.add_code")}</label>
+  <input id="event-code" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" required></div>
+<div><label for="event-qty">${t("event.detail.add_qty")}</label>
+  <input id="event-qty" name="qty" type="number" inputmode="numeric" min="1" max="100000" value="1" required></div>
+<button class="primary" type="submit">${t("event.detail.add_button")}</button>
+</form>
+</section>`
+    : raw("");
+  const rowActions = (r) => {
+    if (!admin) {
+      return r.state === "out"
+        ? html`<form method="post" action="/events/${event.id}/items/${r.item_id}/missing">${csrfField(c)}<input type="hidden" name="missing" value="${r.missing_at ? "0" : "1"}"><button type="submit">${r.missing_at ? t("event.detail.found") : t("event.detail.mark_missing")}</button></form>`
+        : raw("");
+    }
+    return html`${r.state === "reserved" ? html`<form method="post" action="/events/${event.id}/items/${r.item_id}/remove">${csrfField(c)}<button type="submit">${t("event.detail.remove")}</button></form>` : raw("")}
+${r.state === "out" ? html`<form method="post" action="/events/${event.id}/items/${r.item_id}/lost">${csrfField(c)}<button class="danger" type="submit">${t("event.detail.lost")}</button></form>` : raw("")}
+${r.state === "out" ? html`<form method="post" action="/events/${event.id}/items/${r.item_id}/missing">${csrfField(c)}<input type="hidden" name="missing" value="${r.missing_at ? "0" : "1"}"><button type="submit">${r.missing_at ? t("event.detail.found") : t("event.detail.mark_missing")}</button></form>` : raw("")}`;
+  };
+  const table = items.length
+    ? html`<table class="list event-items">
+<thead><tr>
+  <th>${t("event.detail.name")}</th><th>${t("event.detail.qty")}</th><th>${t("event.detail.state")}</th>
+  <th>${t("event.detail.checked")}</th><th>${t("event.detail.original_location")}</th><th></th>
+</tr></thead>
+<tbody>${items.map(
+  (r) => html`<tr>
+  <td data-label="${t("event.detail.name")}"><a href="/r/${String(r.code).toLowerCase()}">${r.name || prettyCode(r.code)}</a><span class="audit-code">${prettyCode(r.code)}</span></td>
+  <td data-label="${t("event.detail.qty")}">${r.qty}</td>
+  <td data-label="${t("event.detail.state")}"><span class="badge ${r.state === "out" ? "busy" : r.state === "lost" ? "bad" : r.state === "returned" ? "available" : ""}">${t(eventItemStateKey(r.state))}</span>${r.missing_at ? html` <span class="badge bad">${t("event.missing_yes")}</span>` : raw("")}</td>
+  <td data-label="${t("event.detail.checked")}">${r.last_checked_at ? fmtDate(c.lang, r.last_checked_at) : t("event.checked_never")}</td>
+  <td data-label="${t("event.detail.original_location")}">${r.original_location || t("audit.empty_value")}</td>
+  <td>${rowActions(r)}</td>
+</tr>`,
+)}</tbody>
+</table>`
+    : html`<p class="hint">${t("event.detail.no_items")}</p>`;
+  const body = html`<p class="hint"><a href="/events">${t("event.back")}</a></p>
+<h1>${event.name} ${eventStateBadge(c, event.state)}</h1>
+${c.flash ? html`<p class="notice">${t(c.flash)}</p>` : raw("")}
+${c.eventError ? html`<p class="error">${t(c.eventError)}</p>` : raw("")}
+<dl class="item">
+  <dt>${t("event.field.place")}</dt><dd>${event.place || t("audit.empty_value")}</dd>
+  <dt>${t("event.field.starts")}</dt><dd>${fmtDate(c.lang, event.starts_at)}</dd>
+  <dt>${t("event.field.ends")}</dt><dd>${fmtDate(c.lang, event.ends_at)}</dd>
+  <dt>${t("event.detail.created_by")}</dt><dd>${event.created_by}</dd>
+  ${event.notes ? html`<dt>${t("event.field.notes")}</dt><dd>${event.notes}</dd>` : raw("")}
+</dl>
+${actions}
+${scanActions}
+<p class="hint">${t("event.detail.counts", { reserved: counts.reserved || 0, out: counts.out || 0, returned: counts.returned || 0, lost: counts.lost || 0 })}</p>
+<p class="hint">${progress}${round ? html` · ${t("event.detail.round", { when: round })}` : raw("")}</p>
+${active ? html`<form method="post" action="/events/${event.id}/check/start">${csrfField(c)}<button type="submit">${t("event.detail.start_check")}</button></form>` : raw("")}
+${addForm}
+<h2>${t("event.detail.items")}</h2>
+${table}`;
+  return layout(c, { title: event.name, page: "event", body });
+}
+
+/** GET /events/:id/scan: camera checklist for out, check or return. */
+export function eventScanPage(c) {
+  const { t } = c;
+  const event = c.scanEvent;
+  const mode = c.scanMode || "out";
+  const items = (c.scanItems || []).filter((r) => (mode === "out" ? r.state === "reserved" : r.state === "out"));
+  const counts = c.scanCounts || {};
+  const title = mode === "out" ? t("event.scan.out_title") : mode === "check" ? t("event.scan.check_title") : t("event.scan.return_title");
+  const hint = mode === "out" ? t("event.scan.out_hint") : mode === "check" ? t("event.scan.check_hint") : t("event.scan.return_hint");
+  const progress = mode === "check"
+    ? t("event.scan.progress", { checked: c.scanChecked || 0, out: counts.out || 0 })
+    : t("event.scan.counts", { out: counts.out || 0, missing: counts.missing || 0 });
+  const list = items.length
+    ? html`<ul class="loan-list event-scan-list">
+${items.map(
+  (r) => html`<li data-scan-code="${r.code}"><a href="/r/${String(r.code).toLowerCase()}">${r.name || prettyCode(r.code)}</a> <span class="hint">${prettyCode(r.code)}</span> <span class="badge ${r.state === "out" ? "busy" : ""}">${t(eventItemStateKey(r.state))}</span>${r.missing_at ? html` <span class="badge bad">${t("event.missing_yes")}</span>` : raw("")}</li>`,
+)}
+</ul>`
+    : html`<p class="hint">${t("event.scan.no_rows")}</p>`;
+  return layout(c, {
+    title,
+    page: "scan",
+    body: html`<p class="hint"><a href="/events/${event.id}">${t("event.scan.back")}</a></p>
+<h1>${title}</h1>
+<p class="subtitle">${event.name}</p>
+<p class="hint">${hint}</p>
+${c.eventError ? html`<p class="error">${t(c.eventError)}</p>` : raw("")}
+${c.flash ? html`<p class="notice">${t(c.flash)}</p>` : raw("")}
+<p class="hint" data-scan-progress>${progress}</p>
+<div class="scanner" data-scanner-root
+  data-scanner-endpoint="/events/${event.id}/scan"
+  data-scanner-mode="${mode}"
+  data-scanner-csrf="${c.csrf}"
+  data-msg-denied="${t("add.camera_denied")}"
+  data-msg-unsupported="${t("add.unsupported")}"
+  data-msg-scanning="${t("add.scanning")}"
+  data-msg-notours="${t("add.not_ours")}"
+  data-msg-ok="${t("event.scan.saved")}"
+  data-msg-already="${t("event.scan.already")}"
+  data-msg-failed="${t("event.scan.failed")}">
+  <video class="scanner-video" data-scanner-video playsinline muted hidden></video>
+  <p class="hint" data-scanner-status>${t("add.camera_hint")}</p>
+  <div class="actions">
+    <button class="primary" type="button" data-scanner-start>${t("add.camera_start")}</button>
+    <button type="button" data-scanner-stop hidden>${t("add.camera_stop")}</button>
+  </div>
+</div>
+<form class="scan-manual" method="post" action="/events/${event.id}/scan">
+${csrfField(c)}
+<input type="hidden" name="mode" value="${mode}">
+<label for="code">${t("event.scan.typed_label")}</label>
+<div class="row">
+  <input id="code" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX">
+  <button type="submit">${t("event.scan.typed_button")}</button>
+</div>
+</form>
+<h2>${t("event.scan.list")}</h2>
+${list}
+<script src="${c.asset("/vendor/jsQR.js")}" defer></script>
+<script src="${c.asset("/static/scan.js")}" defer></script>`,
+  });
 }
 
 function statusButtons(c, item) {
@@ -520,6 +807,19 @@ function auditDetails(c, row) {
       return html`<ul class="audit-diff">
 <li><span class="audit-field">${t("leases.col_borrower")}</span> ${before && before.borrower}</li>
 <li><span class="audit-field">${t("leases.col_qty")}</span> ${before && before.qty}</li>
+</ul>`;
+    case "event_out":
+    case "event_return":
+    case "event_lost":
+      return html`<ul class="audit-diff">
+<li><span class="audit-field">${t("event.detail.event")}</span> ${after && after.event_name}</li>
+<li><span class="audit-field">${t("event.detail.qty")}</span> ${after && after.qty}</li>
+${after && after.location ? html`<li><span class="audit-field">${t("event.detail.original_location")}</span> ${after.location}</li>` : raw("")}
+</ul>`;
+    case "event_missing":
+    case "event_found":
+      return html`<ul class="audit-diff">
+<li><span class="audit-field">${t("event.detail.event")}</span> ${after && after.event_name}</li>
 </ul>`;
     default:
       return raw("");

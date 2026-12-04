@@ -27,7 +27,7 @@ const MAX_BULK = 500;
 // JSON bodies are small except a base64 photo: 8 MB of bytes is ~10.7 MB of text.
 const MAX_JSON = 12 * 1024 * 1024;
 // First path segments that exist, so anything else is a 404 before auth runs.
-const ROOTS = new Set(["", "docs", "openapi.json", "health", "me", "tokens", "bulk", "codes", "export.csv", "items", "leases", "members"]);
+const ROOTS = new Set(["", "docs", "openapi.json", "health", "me", "tokens", "bulk", "codes", "export.csv", "items", "leases", "members", "events"]);
 // §8.15: a member may borrow for 30 days after their last login. Exactly 30 days
 // is already "inactive", hence the strict comparison.
 const MEMBER_TTL_MS = 30 * 24 * 3600 * 1000;
@@ -394,7 +394,7 @@ export function createApi(cfg, { db, store, tokens, appTokens = null, log, sessi
         auth: "Authorization: Bearer cosas_…",
         scope: principal ? principal.scope : null,
         // Additive hints for clients that need a newer server than this one.
-        capabilities: ["members", "member-leases", "kiosk-open-leases", "setup-qr", "main-photo", "item-photos", "public-item"],
+        capabilities: ["members", "member-leases", "kiosk-open-leases", "setup-qr", "main-photo", "item-photos", "public-item", "events"],
         endpoints: {
           items: ["GET /api/v1/items", "POST /api/v1/items", "GET /api/v1/items/:code", "PATCH /api/v1/items/:code", "DELETE /api/v1/items/:code"],
           actions: ["POST /api/v1/items/:code/status", "POST /api/v1/items/:code/qty", "POST /api/v1/items/:code/rebind", "POST /api/v1/items/:code/restore"],
@@ -402,6 +402,7 @@ export function createApi(cfg, { db, store, tokens, appTokens = null, log, sessi
           bulk: ["POST /api/v1/bulk"],
           leases: ["GET /api/v1/leases", "POST /api/v1/leases/:id/return", "GET /api/v1/items/:code/leases", "POST /api/v1/items/:code/leases"],
           members: ["GET /api/v1/members"],
+          events: ["GET /api/v1/events", "POST /api/v1/events", "GET /api/v1/events/:id", "PATCH /api/v1/events/:id", "POST /api/v1/events/:id/{start,close,cancel}", "POST /api/v1/events/:id/check/start", "POST /api/v1/events/:id/items", "DELETE /api/v1/events/:id/items/:code", "POST /api/v1/events/:id/items/:code/{out,check,missing,return,lost}"],
           codes: ["GET /api/v1/codes?n="],
           tokens: ["GET /api/v1/tokens", "POST /api/v1/tokens", "DELETE /api/v1/tokens/:id"],
           export: ["GET /api/v1/export.csv"],
@@ -580,6 +581,9 @@ export function createApi(cfg, { db, store, tokens, appTokens = null, log, sessi
       if (seg.length >= 2) return itemRoutes(req, res, url, principal, seg, m);
     }
 
+    // ---- events (§8.14a)
+    if (seg[0] === "events") return eventRoutes(req, res, url, principal, seg, m);
+
     throw fail(404, "not_found", "No such endpoint.");
   }
 
@@ -614,6 +618,255 @@ export function createApi(cfg, { db, store, tokens, appTokens = null, log, sessi
       member_id: row.member_id ?? null,
       overdue: !row.returned_at && Date.parse(row.due_at) < now(),
     };
+  }
+
+  /** §8.14a: one event row plus its current counts, optionally with its items. */
+  function eventJson(row, items = null) {
+    const body = {
+      id: row.id,
+      name: row.name,
+      place: row.place,
+      starts_at: row.starts_at,
+      ends_at: row.ends_at,
+      notes: row.notes,
+      state: row.state,
+      check_started_at: row.check_started_at || null,
+      created_by: row.created_by,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+      started_at: row.started_at || null,
+      started_by: row.started_by || null,
+      closed_at: row.closed_at || null,
+      closed_by: row.closed_by || null,
+      cancelled_at: row.cancelled_at || null,
+      cancelled_by: row.cancelled_by || null,
+      counts: store.eventCounts(row.id),
+    };
+    if (items) body.items = items.map(eventItemJson);
+    return body;
+  }
+
+  /** The historical hold row; the live item is only an aid for clients. */
+  function eventItemJson(row) {
+    return {
+      code: row.code,
+      name: row.name,
+      qty: row.qty,
+      state: row.state,
+      original_location: row.original_location,
+      original_status: row.original_status,
+      original_held_by: row.original_held_by,
+      missing: Boolean(row.missing_at),
+      checked_out_at: row.checked_out_at || null,
+      last_checked_at: row.last_checked_at || null,
+      returned_at: row.returned_at || null,
+      lost_at: row.lost_at || null,
+      item_status: row.item_status,
+      item_qty: row.item_qty,
+      item_location: row.item_location,
+      item_held_by: row.item_held_by,
+      deleted: Boolean(row.item_deleted_at),
+    };
+  }
+
+  /** Map a store `Conflict` from an event call onto the API's event errors. */
+  function eventConflict(e) {
+    const reason = e.message;
+    if (reason === "name_required") return fail(422, "validation", "The event name is required.", { name: "required" });
+    if (reason === "range") return fail(422, "validation", "The end must be after the start.", { ends_at: "after starts_at" });
+    if (reason === "qty_range") return fail(422, "validation", "qty must be a positive integer no larger than the item's stock.", { qty: "1..item.qty" });
+    if (reason === "not_found") return fail(404, "not_found", "No such event or item.");
+    if (reason === "deleted") return fail(410, "gone", "This item is deleted.");
+    const messages = {
+      event_not_active: "This event is not active.",
+      event_not_planned: "Only a planned event can be edited.",
+      event_not_open: "This event is closed or cancelled.",
+      event_has_out_items: "Return or write off every item that is still out before closing the event.",
+      item_busy: "This item is on loan or held by another event.",
+      item_not_available: "This item is not available.",
+      not_in_event: "That sticker is not part of this event.",
+      not_reserved: "That item is not reserved.",
+      not_out: "That item is not out.",
+      no_qty: "There are not enough units left.",
+    };
+    return fail(409, "conflict", messages[reason] || `The event was refused: ${reason}.`, { reason });
+  }
+
+  /** Run a store event call and translate its Conflict into an ApiError. */
+  function eventCall(fn) {
+    try {
+      return fn();
+    } catch (e) {
+      if (e instanceof Conflict) throw eventConflict(e);
+      throw e;
+    }
+  }
+
+  function eventByIdOr404(idParam) {
+    const id = Number(idParam);
+    const event = Number.isInteger(id) && id > 0 ? store.eventById(id) : null;
+    if (!event) throw fail(404, "not_found", "No such event.");
+    return event;
+  }
+
+  /** Event fields from a JSON body; `base` makes PATCH a partial merge. */
+  function eventFields(body, base = null) {
+    const has = (k) => Object.prototype.hasOwnProperty.call(body, k);
+    const errors = {};
+    const name = has("name") ? text(body.name, 200) : base ? base.name : "";
+    const place = has("place") ? text(body.place, 200) : base ? base.place : "";
+    const notes = has("notes") ? text(body.notes, 4000) : base ? base.notes : "";
+    const starts = has("starts_at") ? text(body.starts_at, 40) : base ? base.starts_at : "";
+    const ends = has("ends_at") ? text(body.ends_at, 40) : base ? base.ends_at : "";
+    if (!name) errors.name = "required";
+    if (!starts) errors.starts_at = "required";
+    if (!ends) errors.ends_at = "required";
+    const startMs = Date.parse(starts);
+    const endMs = Date.parse(ends);
+    if (starts && !Number.isFinite(startMs)) errors.starts_at = "ISO 8601";
+    if (ends && !Number.isFinite(endMs)) errors.ends_at = "ISO 8601";
+    if (!errors.starts_at && !errors.ends_at && endMs <= startMs) errors.ends_at = "after starts_at";
+    if (Object.keys(errors).length) throw fail(422, "validation", "Some fields are missing or invalid.", errors);
+    return {
+      name,
+      place,
+      startsAt: new Date(startMs).toISOString(),
+      endsAt: new Date(endMs).toISOString(),
+      notes,
+    };
+  }
+
+  /** Resolve one event hold by its sticker snapshot. */
+  function eventItemByCode(event, codeParam) {
+    const parsed = parseCode(cfg.codeSecret, codeParam);
+    const code = parsed ? parsed.code : String(codeParam || "").toLowerCase();
+    const row = store.eventItems(event.id).find((r) => r.code === code);
+    if (!row) throw eventConflict(new Conflict("not_in_event"));
+    return row;
+  }
+
+  /** One hold with the item's current fields, the shape eventItemJson expects. */
+  function eventItemView(eventId, itemId) {
+    const row = store.eventItems(eventId).find((r) => r.item_id === Number(itemId));
+    if (!row) throw fail(404, "not_found", "No such event item.");
+    return row;
+  }
+
+  function listEvents(res, url) {
+    const rawState = url.searchParams.get("state") || "all";
+    const state = ["planned", "active", "closed", "cancelled", "all"].includes(rawState) ? rawState : null;
+    if (!state) throw fail(422, "validation", "state must be planned, active, closed, cancelled or all.", { state: "invalid" });
+    const q = text(url.searchParams.get("q"), 100);
+    const perPage = Math.min(MAX_PER_PAGE, Math.max(1, Number.parseInt(url.searchParams.get("per_page") || "", 10) || PER_PAGE));
+    const page = Math.max(1, Math.min(100000, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1));
+    const total = store.listEvents({ state, q, count: true });
+    const rows = store.listEvents({ state, q, limit: perPage, offset: (page - 1) * perPage });
+    return send(res, 200, {
+      events: rows.map((row) => eventJson(row)),
+      page,
+      per_page: perPage,
+      total,
+      pages: Math.max(1, Math.ceil(total / perPage)),
+    });
+  }
+
+  async function eventRoutes(req, res, url, principal, seg, m) {
+    // §8.12: events are admin data; a kiosk token gets 403 on the whole subtree.
+    if (principal.scope === "kiosk") throw fail(403, "forbidden", "This token cannot access events.");
+
+    if (seg.length === 1) {
+      if (m === "GET") return listEvents(res, url);
+      if (m === "POST") {
+        requireWrite(principal);
+        const body = await readJson(req);
+        const fields = eventFields(body);
+        const event = eventCall(() => store.createEvent({ ...fields, actor: principal.sub }));
+        log("info", "event.create", { id: event.id, name: event.name, actor: principal.sub });
+        return send(res, 201, { event: eventJson(event) }, { location: `${API_PREFIX}/events/${event.id}` });
+      }
+    }
+
+    const event = seg.length >= 2 ? eventByIdOr404(seg[1]) : null;
+
+    if (seg.length === 2) {
+      if (m === "GET") return send(res, 200, { event: eventJson(event, store.eventItems(event.id)) });
+      if (m === "PATCH" || m === "PUT") {
+        requireWrite(principal);
+        const body = await readJson(req);
+        const fields = eventFields(body, event);
+        const updated = eventCall(() => store.updateEvent(event.id, fields, principal.sub));
+        log("info", "event.update", { id: updated.id, actor: principal.sub });
+        return send(res, 200, { event: eventJson(updated, store.eventItems(updated.id)) });
+      }
+    }
+
+    if (seg.length === 3 && m === "POST" && ["start", "close", "cancel"].includes(seg[2])) {
+      requireWrite(principal);
+      const action = seg[2];
+      const updated = eventCall(() => store[`${action}Event`](event.id, principal.sub));
+      log("info", `event.${action}`, { id: updated.id, actor: principal.sub });
+      return send(res, 200, { event: eventJson(updated) });
+    }
+
+    if (seg.length === 3 && seg[2] === "items" && m === "POST") {
+      requireWrite(principal);
+      const body = await readJson(req);
+      const { item } = lookup(body.code);
+      const qty = body.qty === undefined ? 1 : Number(body.qty);
+      eventCall(() => store.addEventItem(event.id, item.id, qty, principal.sub));
+      log("info", "event.item_add", { id: event.id, code: item.code, qty, actor: principal.sub });
+      return send(res, 201, {
+        event_item: eventItemJson(eventItemView(event.id, item.id)),
+        counts: store.eventCounts(event.id),
+      });
+    }
+
+    if (seg.length === 4 && seg[2] === "check" && seg[3] === "start" && m === "POST") {
+      requireWrite(principal);
+      const updated = eventCall(() => store.startEventCheck(event.id, principal.sub));
+      log("info", "event.check_start", { id: updated.id, actor: principal.sub });
+      return send(res, 200, { event: eventJson(updated) });
+    }
+
+    if (seg.length === 4 && seg[2] === "items") {
+      if (m !== "DELETE") throw fail(405, "method_not_allowed", `${m} is not allowed on this endpoint.`);
+      requireWrite(principal);
+      const row = eventItemByCode(event, seg[3]);
+      eventCall(() => store.removeEventItem(event.id, row.item_id, principal.sub));
+      log("info", "event.item_remove", { id: event.id, code: row.code, actor: principal.sub });
+      res.writeHead(204, { "cache-control": "no-store", ...corsHeaders(res.__req) });
+      return res.end();
+    }
+
+    if (seg.length === 5 && seg[2] === "items" && m === "POST") {
+      const row = eventItemByCode(event, seg[3]);
+      const action = seg[4];
+      if (action === "lost") requireWrite(principal);
+      if (action === "missing") {
+        const body = await readJson(req);
+        if (typeof body.missing !== "boolean") throw fail(422, "validation", "missing must be true or false.", { missing: "boolean" });
+        eventCall(() => store.markEventItemMissing(event.id, row.item_id, body.missing, principal.sub));
+        return send(res, 200, {
+          item: eventItemJson(eventItemView(event.id, row.item_id)),
+          counts: store.eventCounts(event.id),
+        });
+      }
+      if (["out", "check", "return", "lost"].includes(action)) {
+        const result = eventCall(() => {
+          if (action === "out") return store.outEventItem(event.id, row.item_id, principal.sub);
+          if (action === "check") return store.checkEventItem(event.id, row.item_id, principal.sub);
+          if (action === "return") return store.returnEventItem(event.id, row.item_id, principal.sub, "api");
+          return { row: store.lostEventItem(event.id, row.item_id, principal.sub) };
+        });
+        const updated = eventItemView(event.id, row.item_id);
+        const body = { item: eventItemJson(updated), counts: store.eventCounts(event.id) };
+        if (result.already !== undefined) body.already = result.already;
+        if (result.found !== undefined) body.found = result.found;
+        return send(res, 200, body);
+      }
+    }
+
+    throw fail(404, "not_found", "No such endpoint.");
   }
 
   /** Who gets the audit line: the token's name, or the signed-in admin. */

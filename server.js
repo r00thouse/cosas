@@ -307,6 +307,21 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     if (f === "leased") return "lease.started_flash";
     if (f === "returned") return "lease.returned_flash";
     if (f === "lease_denied") return "lease.not_allowed";
+    if (f === "event_created") return "events.flash.created";
+    if (f === "event_updated") return "events.flash.updated";
+    if (f === "event_started") return "events.flash.started";
+    if (f === "event_closed") return "events.flash.closed";
+    if (f === "event_cancelled") return "events.flash.cancelled";
+    if (f === "event_item_added") return "events.flash.item_added";
+    if (f === "event_item_removed") return "events.flash.item_removed";
+    if (f === "event_out") return "events.flash.out";
+    if (f === "event_returned") return "events.flash.returned";
+    if (f === "event_checked") return "events.flash.checked";
+    if (f === "event_already") return "events.flash.already";
+    if (f === "event_round") return "events.flash.round";
+    if (f === "event_missing") return "events.flash.missing";
+    if (f === "event_found") return "events.flash.found";
+    if (f === "event_lost") return "events.flash.lost";
     return null;
   }
 
@@ -322,8 +337,10 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     const leases = item ? store.openLeasesOf(item.id) : [];
     const leaseHistory = item ? store.leasesOf(item.id, 10) : [];
     const leaseError = url ? LEASE_ERRORS[url.searchParams.get("lease_err") || ""] || null : null;
+    const eventHold = item ? store.openEventOf(item.id) : null;
+    const eventHistory = item ? store.eventsOfItem(item.id, 10) : [];
     const audit = session?.role === "admin" && item ? store.auditOfItem(item.id, 20) : [];
-    sendHtml(req, res, status, V.itemPage(c, { code, item, photos, missingPhotoIds, flash, errors, editing, confirm, leases, leaseHistory, leaseError, audit }));
+    sendHtml(req, res, status, V.itemPage(c, { code, item, photos, missingPhotoIds, flash, errors, editing, confirm, leases, leaseHistory, leaseError, eventHold, eventHistory, audit }));
   }
 
   // ---------------------------------------------------------------- leases §8.14
@@ -554,6 +571,341 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
       return sendHtml(req, res, 422, V.scanPage(c, { error: "scan.not_found" }));
     }
     return sendHtml(req, res, 200, V.scanPage(c, {}));
+  }
+
+  // ---------------------------------------------------------------- events §8.14a
+
+  const EVENT_ERRORS = {
+    name_required: "events.err.name_required",
+    range: "events.err.range",
+    not_found: "events.err.not_found",
+    not_planned: "events.err.not_planned",
+    not_active: "events.err.not_active",
+    not_open: "events.err.not_open",
+    event_has_out_items: "events.err.event_has_out_items",
+    item_busy: "events.err.item_busy",
+    item_not_available: "events.err.item_not_available",
+    item_in_event: "events.err.item_in_event",
+    not_in_event: "events.err.not_in_event",
+    not_reserved: "events.err.not_reserved",
+    not_out: "events.err.not_out",
+    no_qty: "events.err.no_qty",
+    qty_range: "events.err.qty_range",
+    bad_state: "events.err.bad_state",
+    bad_channel: "events.err.bad_channel",
+    scan_mode: "events.err.scan_mode",
+    deleted: "events.err.item_not_available",
+  };
+
+  const eventError = (url) => EVENT_ERRORS[url.searchParams.get("event_err") || ""] || null;
+
+  function eventOr404(idParam) {
+    const id = Number(idParam);
+    const event = Number.isInteger(id) ? store.eventById(id) : null;
+    if (!event) throw new HttpError(404, "events.err.not_found");
+    return event;
+  }
+
+  const pad2 = (n) => String(n).padStart(2, "0");
+
+  /** ISO -> the value a datetime-local input expects, in the server's timezone. */
+  function localDateTime(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+
+  function eventValues(event = null) {
+    return {
+      name: event?.name || "",
+      place: event?.place || "",
+      starts_at: localDateTime(event?.starts_at),
+      ends_at: localDateTime(event?.ends_at),
+      notes: event?.notes || "",
+    };
+  }
+
+  /** Event fields from a form; dates are parsed as local wall time. */
+  function readEventFields(form) {
+    const text = (k, max) => String(form[k] ?? "").trim().slice(0, max);
+    const values = {
+      name: text("name", 200),
+      place: text("place", 200),
+      starts_at: String(form.starts_at ?? "").trim().slice(0, 40),
+      ends_at: String(form.ends_at ?? "").trim().slice(0, 40),
+      notes: text("notes", 4000),
+    };
+    const errors = {};
+    if (!values.name) errors.name = "events.err.name_required";
+    const starts = Date.parse(values.starts_at);
+    const ends = Date.parse(values.ends_at);
+    if (!Number.isFinite(starts) || !Number.isFinite(ends) || ends <= starts) errors.range = "events.err.range";
+    return { values, errors };
+  }
+
+  function eventFormError(e, errors) {
+    if (!(e instanceof Conflict)) throw e;
+    if (e.message === "name_required") errors.name = "events.err.name_required";
+    else if (e.message === "range") errors.range = "events.err.range";
+    else throw e;
+  }
+
+  /** GET /events: list and filter events. */
+  function handleEvents(req, res, session, url) {
+    const rawState = url.searchParams.get("state") || "all";
+    const state = ["planned", "active", "closed", "cancelled", "all"].includes(rawState) ? rawState : "all";
+    const q = (url.searchParams.get("q") || "").trim().slice(0, 100);
+    const page = Math.max(1, Math.min(100000, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1));
+    const total = store.listEvents({ state, q, count: true });
+    const rows = store.listEvents({ state, q, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE });
+    const c = ctxFor(req, session, {
+      events: rows,
+      eventState: state,
+      eventQuery: q,
+      eventTotal: total,
+      eventPage: page,
+      eventPages: Math.max(1, Math.ceil(total / PAGE_SIZE)),
+      flash: flashFor(req, url),
+    });
+    sendHtml(req, res, 200, V.eventsPage(c));
+  }
+
+  /** GET /events/:id: event, its item table and lifecycle controls. */
+  function handleEvent(req, res, session, url, { id }) {
+    const event = eventOr404(id);
+    const items = store.eventItems(event.id);
+    const counts = store.eventCounts(event.id);
+    const round = event.check_started_at ? Date.parse(event.check_started_at) : null;
+    const checked = round
+      ? items.filter((r) => r.state === "out" && r.last_checked_at && Date.parse(r.last_checked_at) >= round).length
+      : 0;
+    const c = ctxFor(req, session, {
+      event,
+      eventItems: items,
+      eventCounts: counts,
+      eventChecked: checked,
+      flash: flashFor(req, url),
+      eventError: eventError(url),
+    });
+    sendHtml(req, res, 200, V.eventPage(c));
+  }
+
+  function handleEventNew(req, res, session) {
+    const c = ctxFor(req, session);
+    sendHtml(req, res, 200, V.eventFormPage(c, { event: null, values: eventValues(), errors: {} }));
+  }
+
+  function postEventCreate(req, res, session, { form }) {
+    const { values, errors } = readEventFields(form);
+    if (Object.keys(errors).length) {
+      return sendHtml(req, res, 422, V.eventFormPage(ctxFor(req, session), { event: null, values, errors }));
+    }
+    let event;
+    try {
+      event = store.createEvent({
+        name: values.name,
+        place: values.place,
+        startsAt: values.starts_at,
+        endsAt: values.ends_at,
+        notes: values.notes,
+        actor: session.sub,
+      });
+    } catch (e) {
+      eventFormError(e, errors);
+      return sendHtml(req, res, 422, V.eventFormPage(ctxFor(req, session), { event: null, values, errors }));
+    }
+    redirect(res, `/events/${event.id}?flash=event_created`);
+  }
+
+  function handleEventEdit(req, res, session, url, { id }) {
+    const event = eventOr404(id);
+    if (event.state !== "planned") return redirect(res, `/events/${event.id}?event_err=not_planned`);
+    const c = ctxFor(req, session);
+    sendHtml(req, res, 200, V.eventFormPage(c, { event, values: eventValues(event), errors: {} }));
+  }
+
+  function postEventUpdate(req, res, session, { id, form }) {
+    const event = eventOr404(id);
+    if (event.state !== "planned") return redirect(res, `/events/${event.id}?event_err=not_planned`);
+    const { values, errors } = readEventFields(form);
+    if (Object.keys(errors).length) {
+      return sendHtml(req, res, 422, V.eventFormPage(ctxFor(req, session), { event, values, errors }));
+    }
+    try {
+      store.updateEvent(event.id, {
+        name: values.name,
+        place: values.place,
+        startsAt: values.starts_at,
+        endsAt: values.ends_at,
+        notes: values.notes,
+      }, session.sub);
+    } catch (e) {
+      eventFormError(e, errors);
+      return sendHtml(req, res, 422, V.eventFormPage(ctxFor(req, session), { event, values, errors }));
+    }
+    redirect(res, `/events/${event.id}?flash=event_updated`);
+  }
+
+  function postEventStart(req, res, session, { id }) {
+    const event = eventOr404(id);
+    try {
+      store.startEvent(event.id, session.sub);
+    } catch (e) {
+      if (!(e instanceof Conflict)) throw e;
+      return redirect(res, `/events/${event.id}?event_err=${encodeURIComponent(e.message)}`);
+    }
+    redirect(res, `/events/${event.id}?flash=event_started`);
+  }
+
+  function postEventClose(req, res, session, { id }) {
+    const event = eventOr404(id);
+    try {
+      store.closeEvent(event.id, session.sub);
+    } catch (e) {
+      if (!(e instanceof Conflict)) throw e;
+      return redirect(res, `/events/${event.id}?event_err=${encodeURIComponent(e.message)}`);
+    }
+    redirect(res, `/events/${event.id}?flash=event_closed`);
+  }
+
+  function postEventCancel(req, res, session, { id }) {
+    const event = eventOr404(id);
+    try {
+      store.cancelEvent(event.id, session.sub);
+    } catch (e) {
+      if (!(e instanceof Conflict)) throw e;
+      return redirect(res, `/events/${event.id}?event_err=${encodeURIComponent(e.message)}`);
+    }
+    redirect(res, `/events/${event.id}?flash=event_cancelled`);
+  }
+
+  function postEventAdd(req, res, session, { id, form }) {
+    const event = eventOr404(id);
+    const r = resolveCode(form.code);
+    if (!r || r.state !== "bound") {
+      return redirect(res, `/events/${event.id}?event_err=${r && r.state === "deleted" ? "deleted" : "not_found"}`);
+    }
+    try {
+      store.addEventItem(event.id, r.item.id, form.qty, session.sub);
+    } catch (e) {
+      if (!(e instanceof Conflict)) throw e;
+      return redirect(res, `/events/${event.id}?event_err=${encodeURIComponent(e.message)}`);
+    }
+    redirect(res, `/events/${event.id}?flash=event_item_added`);
+  }
+
+  function postEventRemove(req, res, session, { id, item }) {
+    const event = eventOr404(id);
+    try {
+      store.removeEventItem(event.id, Number(item), session.sub);
+    } catch (e) {
+      if (!(e instanceof Conflict)) throw e;
+      return redirect(res, `/events/${event.id}?event_err=${encodeURIComponent(e.message)}`);
+    }
+    redirect(res, `/events/${event.id}?flash=event_item_removed`);
+  }
+
+  function postEventMissing(req, res, session, { id, item, form }) {
+    const event = eventOr404(id);
+    try {
+      store.markEventItemMissing(event.id, Number(item), form.missing === "1", session.sub);
+    } catch (e) {
+      if (!(e instanceof Conflict)) throw e;
+      return redirect(res, `/events/${event.id}?event_err=${encodeURIComponent(e.message)}`);
+    }
+    redirect(res, `/events/${event.id}?flash=${form.missing === "1" ? "event_missing" : "event_found"}`);
+  }
+
+  function postEventLost(req, res, session, { id, item }) {
+    const event = eventOr404(id);
+    try {
+      store.lostEventItem(event.id, Number(item), session.sub);
+    } catch (e) {
+      if (!(e instanceof Conflict)) throw e;
+      return redirect(res, `/events/${event.id}?event_err=${encodeURIComponent(e.message)}`);
+    }
+    redirect(res, `/events/${event.id}?flash=event_lost`);
+  }
+
+  function postEventCheckStart(req, res, session, { id }) {
+    const event = eventOr404(id);
+    try {
+      store.startEventCheck(event.id, session.sub);
+    } catch (e) {
+      if (!(e instanceof Conflict)) throw e;
+      return redirect(res, `/events/${event.id}?event_err=${encodeURIComponent(e.message)}`);
+    }
+    redirect(res, `/events/${event.id}?flash=event_round`);
+  }
+
+  function scanCheckedCount(event, items) {
+    if (!event.check_started_at) return 0;
+    const round = Date.parse(event.check_started_at);
+    return items.filter((r) => r.state === "out" && r.last_checked_at && Date.parse(r.last_checked_at) >= round).length;
+  }
+
+  /** The joined row used by the scan JSON, so `item` has the same shape as the API. */
+  function eventItemView(eventId, itemId) {
+    return store.eventItems(eventId).find((r) => r.item_id === Number(itemId)) || null;
+  }
+
+  function handleEventScan(req, res, session, url, { id }) {
+    const event = eventOr404(id);
+    const rawMode = url.searchParams.get("mode") || "out";
+    if (!["out", "check", "return"].includes(rawMode)) throw new HttpError(422, "events.err.scan_mode");
+    const mode = rawMode;
+    if (event.state !== "active") throw new HttpError(409, "events.err.not_active");
+    const items = store.eventItems(event.id);
+    const c = ctxFor(req, session, {
+      scanEvent: event,
+      scanMode: mode,
+      scanItems: items,
+      scanCounts: store.eventCounts(event.id),
+      scanChecked: scanCheckedCount(event, items),
+      eventError: eventError(url),
+      flash: flashFor(req, url),
+    });
+    sendHtml(req, res, 200, V.eventScanPage(c));
+  }
+
+  function postEventScan(req, res, session, { id, form, wantsJson }) {
+    const event = eventOr404(id);
+    const mode = form.mode;
+    if (!["out", "check", "return"].includes(mode)) {
+      if (wantsJson) return sendJson(req, res, 422, { error: { code: "bad_request", message: "unknown scan mode", reason: "bad_mode" } });
+      throw new HttpError(422, "events.err.scan_mode");
+    }
+    const r = resolveCode(form.code);
+    if (!r || r.state !== "bound") {
+      if (wantsJson) return sendJson(req, res, 404, { error: { code: "not_found", message: "unknown sticker" } });
+      return redirect(res, `/events/${event.id}/scan?mode=${mode}&event_err=not_found`);
+    }
+    let result;
+    try {
+      if (mode === "out") result = store.outEventItem(event.id, r.item.id, session.sub);
+      else if (mode === "check") result = store.checkEventItem(event.id, r.item.id, session.sub);
+      else result = store.returnEventItem(event.id, r.item.id, session.sub, "web");
+    } catch (e) {
+      if (!(e instanceof Conflict)) throw e;
+      if (wantsJson) return sendJson(req, res, 409, { error: { code: "conflict", message: e.message, reason: e.message } });
+      return redirect(res, `/events/${event.id}/scan?mode=${mode}&event_err=${encodeURIComponent(e.message)}`);
+    }
+    const counts = store.eventCounts(event.id);
+    if (wantsJson) {
+      return sendJson(req, res, 200, {
+        ok: true,
+        code: r.item.code,
+        state: result.row.state,
+        already: Boolean(result.already),
+        counts,
+        item: eventItemView(event.id, r.item.id) || result.row,
+      });
+    }
+    const flash = mode === "out" ? (result.already ? "event_already" : "event_out")
+      : mode === "return" ? (result.already ? "event_already" : "event_returned")
+        : "event_checked";
+    redirect(res, `/events/${event.id}/scan?mode=${mode}&flash=${flash}`);
   }
 
   async function postRegister(req, res, session, { code: codeParam, form, files }) {
@@ -1109,6 +1461,22 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     ["POST", "/items/new", postItemsNew, "member"],
     ["POST", "/bulk", postBulk, "member"],
     ["GET", "/add", (req, res, s, url) => handleAdd(req, res, s, url), "member"],
+    ["GET", "/events", (req, res, s, url) => handleEvents(req, res, s, url), "user"],
+    ["GET", "/events/new", (req, res, s) => handleEventNew(req, res, s), "member"],
+    ["POST", "/events/new", postEventCreate, "member"],
+    ["GET", "/events/:id", (req, res, s, url, p) => handleEvent(req, res, s, url, p), "user"],
+    ["GET", "/events/:id/edit", (req, res, s, url, p) => handleEventEdit(req, res, s, url, p), "member"],
+    ["POST", "/events/:id/edit", postEventUpdate, "member"],
+    ["POST", "/events/:id/start", postEventStart, "member"],
+    ["POST", "/events/:id/close", postEventClose, "member"],
+    ["POST", "/events/:id/cancel", postEventCancel, "member"],
+    ["POST", "/events/:id/check/start", postEventCheckStart, "user"],
+    ["POST", "/events/:id/items", postEventAdd, "member"],
+    ["POST", "/events/:id/items/:item/remove", postEventRemove, "member"],
+    ["POST", "/events/:id/items/:item/missing", postEventMissing, "user"],
+    ["POST", "/events/:id/items/:item/lost", postEventLost, "member"],
+    ["GET", "/events/:id/scan", (req, res, s, url, p) => handleEventScan(req, res, s, url, p), "user"],
+    ["POST", "/events/:id/scan", postEventScan, "user"],
     ["GET", "/manifest.webmanifest", (req, res, s, url) => handleRootFile(req, res, url.pathname), "anon"],
     ["GET", "/sw.js", (req, res, s, url) => handleRootFile(req, res, url.pathname), "anon"],
     ["GET", "/vendor/jsQR.js", (req, res, s, url) => handleRootFile(req, res, url.pathname), "anon"],

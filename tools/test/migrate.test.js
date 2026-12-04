@@ -17,6 +17,7 @@ import * as m6 from "../../db/migrations/006_api_tokens.js";
 import * as m7 from "../../db/migrations/007_leases.js";
 import * as m8 from "../../db/migrations/008_kiosk_scope.js";
 import * as m9 from "../../db/migrations/009_members.js";
+import * as m10 from "../../db/migrations/010_photo_position.js";
 
 test("004 moves items.photo into item_photos without losing a row", () => {
   const dir = mkdtempSync(join(tmpdir(), "cosas-migrate-"));
@@ -40,7 +41,7 @@ test("004 moves items.photo into item_photos without losing a row", () => {
       [{ item_id: 1, name: "7-0123456789ab.jpg" }],
       "the photo row moved and the empty one stayed empty",
     );
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 10);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 11);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -65,7 +66,7 @@ test("005 adds thanks_to and for_sale to an existing database with safe defaults
     const row = db.prepare("SELECT thanks_to, for_sale FROM items WHERE code = ?").get("2h00000000000001");
     assert.equal(row.thanks_to, "", "existing rows have no one to thank");
     assert.equal(row.for_sale, 0, "existing rows are not on offer");
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 10);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 11);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -100,7 +101,7 @@ test("010 gives existing photos a 1-based position without changing their order"
       ],
       "each item starts at 1 and keeps its old insertion order",
     );
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 10);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 11);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -127,7 +128,35 @@ test("006 adds an empty api_tokens table without touching items", () => {
     );
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM api_tokens").get().n, 0, "no tokens are invented");
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM items").get().n, 1, "existing items survive");
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 10);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 11);
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("011 adds events and event_items without touching existing items", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cosas-migrate-"));
+  const path = join(dir, "old.db");
+  try {
+    const old = new DatabaseSync(path);
+    for (const m of [m1, m2, m3, m4, m5, m6, m7, m8, m9, m10]) m.up(old);
+    old.exec("PRAGMA user_version = 10");
+    old.exec(`INSERT INTO items (code, code_seq, name, category, status, qty_mode, qty, notes, created_at, updated_at)
+              VALUES ('2h00000000000001', 1, 'Viejo', 'monitor', 'available', 'count', 1, '', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`);
+    old.close();
+
+    const db = openDb(path);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 11);
+    assert.deepEqual(
+      db.prepare("PRAGMA table_info(events)").all().map((c) => c.name),
+      ["id", "name", "place", "starts_at", "ends_at", "notes", "state", "check_started_at",
+        "created_by", "created_at", "updated_at", "started_at", "started_by", "closed_at",
+        "closed_by", "cancelled_at", "cancelled_by"],
+    );
+    assert.ok(db.prepare("PRAGMA table_info(event_items)").all().some((c) => c.name === "original_location"));
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM items").get().n, 1, "existing items survive");
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM events").get().n, 0, "no events are invented");
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

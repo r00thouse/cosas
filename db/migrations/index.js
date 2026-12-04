@@ -10,5 +10,6 @@ import * as m7 from "./007_leases.js";
 import * as m8 from "./008_kiosk_scope.js";
 import * as m9 from "./009_members.js";
 import * as m10 from "./010_photo_position.js";
+import * as m11 from "./011_events.js";
 
-export default [m1, m2, m3, m4, m5, m6, m7, m8, m9, m10].sort((a, b) => a.version - b.version);
+export default [m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11].sort((a, b) => a.version - b.version);

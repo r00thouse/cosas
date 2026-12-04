@@ -19,7 +19,18 @@
     unsupported: root.getAttribute("data-msg-unsupported") || "",
     scanning: root.getAttribute("data-msg-scanning") || "",
     notours: root.getAttribute("data-msg-notours") || "",
+    ok: root.getAttribute("data-msg-ok") || "",
+    already: root.getAttribute("data-msg-already") || "",
+    failed: root.getAttribute("data-msg-failed") || "",
   };
+
+  // The event checklist posts each read here instead of navigating to /r/<code>.
+  var endpoint = root.getAttribute("data-scanner-endpoint") || "";
+  var mode = root.getAttribute("data-scanner-mode") || "";
+  var csrf = root.getAttribute("data-scanner-csrf") || "";
+  var lastCode = "";
+  var lastAt = 0;
+  var posting = false;
 
   var stream = null;
   var raf = 0;
@@ -43,6 +54,46 @@
       .catch(function () {});
   }
 
+  function markDone(code) {
+    var rows = root.parentNode ? root.parentNode.querySelectorAll("[data-scan-code]") : [];
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].getAttribute("data-scan-code")).toUpperCase() === code.toUpperCase()) {
+        rows[i].className += " scanned";
+      }
+    }
+  }
+
+  function postCode(code) {
+    if (posting) return;
+    posting = true;
+    var body = "code=" + encodeURIComponent(code) + "&mode=" + encodeURIComponent(mode) + "&_csrf=" + encodeURIComponent(csrf);
+    fetch(endpoint, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: body,
+    })
+      .then(function (res) {
+        return res.json().then(function (data) {
+          return { ok: res.ok, data: data };
+        });
+      })
+      .then(function (r) {
+        if (!r.ok) {
+          say((r.data && r.data.error && (r.data.error.reason || r.data.error.message)) || msg.failed);
+          return;
+        }
+        say(r.data.already ? msg.already : msg.ok);
+        markDone(code);
+      })
+      .catch(function () {
+        say(msg.failed);
+      })
+      .then(function () {
+        posting = false;
+      });
+  }
+
   // Our stickers hold "<origin>/r/<code>"; accept that, a pasted link, or a bare code.
   function go(text) {
     var s = String(text || "").trim();
@@ -51,8 +102,17 @@
       say(msg.notours);
       return false;
     }
+    var code = m[1];
+    if (endpoint) {
+      var now = Date.now();
+      if (code.toUpperCase() === lastCode && now - lastAt < 2000) return true;
+      lastCode = code.toUpperCase();
+      lastAt = now;
+      postCode(code);
+      return true;
+    }
     stop();
-    location.href = "/r/" + m[1];
+    location.href = "/r/" + code;
     return true;
   }
 

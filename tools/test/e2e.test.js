@@ -1182,10 +1182,11 @@ test("api: token management over the API needs an admin session, not a token", a
 // ---------------------------------------------------------------- leases (§8.14)
 
 /** Register an item through the sticker flow and return its code. */
-async function registerItem(c, { leaseable = false, qty = "1", name = "Lendable", category = "tool" } = {}) {
+async function registerItem(c, { leaseable = false, qty = "1", name = "Lendable", category = "tool", location = "" } = {}) {
   const [code] = codesOf(await c("/codes?n=1"));
   const token = csrfOf(await c(`/r/${code}`));
   const fields = { _csrf: token, name, category, qty };
+  if (location) fields.location = location;
   if (leaseable) fields.leaseable = "1";
   const res = await c(`/r/${code}/register`, form(fields));
   assert.equal(res.status, 302, `register ${code}: ${res.text.slice(0, 200)}`);
@@ -1516,4 +1517,135 @@ test("api: a personal Kanidm token is introspected and acts as its user", async 
   assert.equal((await again.json()).sub, "mock-user-uuid-00002");
 
   assert.equal((await fetch(`${ORIGIN}/api/v1/me`, { headers: { authorization: "Bearer not-a-token" } })).status, 401);
+});
+
+// ---------------------------------------------------------------- events (§8.14a)
+
+test("event: an admin reserves, a member scans out/check/return, and the shelf is restored", async () => {
+  const admin = await login("admin");
+  const code = await registerItem(admin, {
+    leaseable: true,
+    qty: "2",
+    name: "Proyector de evento",
+    category: "video",
+    location: "Shelf E",
+  });
+
+  const newPage = await admin("/events/new");
+  assert.equal(newPage.status, 200);
+  const created = await admin("/events/new", form({
+    _csrf: csrfOf(newPage),
+    name: "Feria del barrio",
+    place: "Plaza",
+    starts_at: "2026-06-01T09:00",
+    ends_at: "2026-06-02T18:00",
+    notes: "Puesto de la asociación",
+  }));
+  assert.equal(created.status, 302, created.text.slice(0, 900));
+  const id = (created.headers.get("location").match(/^\/events\/(\d+)/) || [])[1];
+  assert.ok(id, "the new event redirects to its page");
+
+  let detail = await admin(`/events/${id}`);
+  assert.match(detail.text, /Feria del barrio/);
+  const added = await admin(`/events/${id}/items`, form({ _csrf: csrfOf(detail), code, qty: "2" }));
+  assert.equal(added.status, 302);
+  assert.match(added.headers.get("location"), /flash=event_item_added/);
+
+  detail = await admin(`/events/${id}`);
+  assert.match(detail.text, /Proyector de evento/);
+  assert.match(detail.text, /Reserved/);
+  const started = await admin(`/events/${id}/start`, form({ _csrf: csrfOf(detail) }));
+  assert.equal(started.status, 302);
+  assert.match(started.headers.get("location"), /flash=event_started/);
+
+  const member = await login("member");
+  assert.equal((await member("/events/new")).status, 403, "members cannot create events");
+  const scanOut = await member(`/events/${id}/scan?mode=out`);
+  assert.equal(scanOut.status, 200);
+  assert.match(scanOut.text, /data-scanner-endpoint="\/events\/\d+\/scan"/);
+  const out = await member(`/events/${id}/scan`, form({ _csrf: csrfOf(scanOut), mode: "out", code }));
+  assert.equal(out.status, 302);
+  assert.match(out.headers.get("location"), /flash=event_out/);
+
+  const held = await member(`/r/${code}`);
+  assert.match(held.text, /event-hold-panel/, "the item shows where it is held");
+  assert.doesNotMatch(held.text, /lease-panel/, "a held item cannot also be lent");
+  assert.match(held.text, /data-qty-value>0</, "both units left the shelf");
+
+  const checkPage = await member(`/events/${id}/scan?mode=check`);
+  assert.equal(checkPage.status, 200);
+  const checked = await member(`/events/${id}/scan`, form({ _csrf: csrfOf(checkPage), mode: "check", code }));
+  assert.equal(checked.status, 302);
+  assert.match(checked.headers.get("location"), /flash=event_checked/);
+
+  const returnPage = await member(`/events/${id}/scan?mode=return`);
+  const returned = await member(`/events/${id}/scan`, form({ _csrf: csrfOf(returnPage), mode: "return", code }));
+  assert.equal(returned.status, 302);
+  assert.match(returned.headers.get("location"), /flash=event_returned/);
+
+  const freed = await member(`/r/${code}`);
+  assert.match(freed.text, /data-qty-value>2</, "the shelf count is back");
+  assert.match(freed.text, /Shelf E/);
+  assert.match(freed.text, /badge available/);
+
+  detail = await admin(`/events/${id}`);
+  const closed = await admin(`/events/${id}/close`, form({ _csrf: csrfOf(detail) }));
+  assert.equal(closed.status, 302);
+  assert.match(closed.headers.get("location"), /flash=event_closed/);
+  assert.match((await admin(`/events/${id}`)).text, /Closed/);
+});
+
+test("api: events are readable with read scope but written with write; kiosk is refused", async () => {
+  const admin = await login("admin");
+  const { token: write } = await makeToken(admin, "event writer", "write");
+  const { token: read } = await makeToken(admin, "event reader", "read");
+  const { token: kiosk } = await makeToken(admin, "event kiosk", "kiosk");
+  const call = api(write);
+
+  const made = await call("/items", jsonBody({ name: "Altavoz de evento", category: "audio", qty: 2, location: "Shelf F" }));
+  assert.equal(made.status, 201);
+  const item = made.json.item;
+
+  const event = await call("/events", jsonBody({
+    name: "Concierto",
+    place: "Patio",
+    starts_at: "2026-08-01T18:00:00.000Z",
+    ends_at: "2026-08-01T23:00:00.000Z",
+  }));
+  assert.equal(event.status, 201);
+  const id = event.json.event.id;
+  assert.equal(event.headers.get("location"), `/api/v1/events/${id}`);
+  assert.equal(event.json.event.state, "planned");
+
+  const added = await call(`/events/${id}/items`, jsonBody({ code: item.code, qty: 2 }));
+  assert.equal(added.status, 201);
+  assert.equal(added.json.event_item.state, "reserved");
+  assert.equal((await call(`/events/${id}/items`, jsonBody({ code: item.code }))).status, 409);
+
+  assert.equal((await call(`/events/${id}/start`, jsonBody({}))).status, 200);
+  const out = await call(`/events/${id}/items/${item.code}/out`, jsonBody({}));
+  assert.equal(out.status, 200);
+  assert.equal(out.json.item.state, "out");
+  assert.equal(out.json.counts.out, 1);
+  assert.equal((await call(`/events/${id}/items/${item.code}/out`, jsonBody({}))).json.already, true);
+
+  const check = await call(`/events/${id}/items/${item.code}/check`, jsonBody({}));
+  assert.equal(check.status, 200);
+  assert.ok(check.json.item.last_checked_at);
+  const missing = await call(`/events/${id}/items/${item.code}/missing`, jsonBody({ missing: true }));
+  assert.equal(missing.status, 200);
+  assert.equal(missing.json.item.missing, true);
+
+  const returned = await call(`/events/${id}/items/${item.code}/return`, jsonBody({}));
+  assert.equal(returned.status, 200);
+  assert.equal(returned.json.item.state, "returned");
+  assert.equal(returned.json.item.item_qty, 2);
+  assert.equal(returned.json.item.item_location, "Shelf F");
+  assert.equal((await call(`/events/${id}/close`, jsonBody({}))).status, 200);
+
+  const readCall = api(read);
+  assert.equal((await readCall("/events")).status, 200);
+  assert.equal((await readCall(`/events/${id}`)).status, 200);
+  assert.equal((await readCall("/events", jsonBody({ name: "Nope", starts_at: "2026-01-01T00:00:00Z", ends_at: "2026-01-02T00:00:00Z" }))).status, 403);
+  assert.equal((await api(kiosk)("/events")).status, 403);
 });

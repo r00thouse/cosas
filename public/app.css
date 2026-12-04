@@ -378,6 +378,8 @@ table.leases td:nth-child(4), table.leases td:nth-child(5) { white-space: nowrap
   margin-bottom: 0.5rem;
 }
 .scan-manual { margin-top: 0.5rem; }
+/* Event checklist: the camera JS marks a row after a successful post. */
+.event-scan-list li.scanned { opacity: 0.5; text-decoration: line-through; }
 
 /* §8.8: the item photo grid and the local preview of a picked file */
 .photo-grid { list-style: none; margin: 0.75rem 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: 0.75rem; }

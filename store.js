@@ -13,6 +13,7 @@ const QTY_MODES = ["count", "bin"];
 const AUDIT_ACTIONS = [
   "register", "update", "bulk_update", "status", "qty", "photo_add", "photo_replace",
   "photo_remove", "photo_move", "delete", "restore", "rebind", "lease", "lease_return",
+  "event_out", "event_return", "event_missing", "event_found", "event_lost",
 ];
 
 export const nowIso = () => new Date().toISOString();
@@ -63,6 +64,36 @@ export function createStore(db, { log } = {}) {
     memberById: db.prepare("SELECT * FROM members WHERE id = ?"),
     memberBySub: db.prepare("SELECT * FROM members WHERE sub = ?"),
     touchMember: db.prepare("UPDATE members SET last_login_at = ?, updated_at = ? WHERE sub = ?"),
+    // Events (§8.14a).
+    insertEvent: db.prepare(`INSERT INTO events
+      (name, place, starts_at, ends_at, notes, state, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'planned', ?, ?, ?)`),
+    eventById: db.prepare("SELECT * FROM events WHERE id = ?"),
+    eventItems: db.prepare(`SELECT ei.*,
+        i.status AS item_status, i.qty AS item_qty, i.location AS item_location,
+        i.held_by AS item_held_by, i.deleted_at AS item_deleted_at
+      FROM event_items ei JOIN items i ON i.id = ei.item_id
+      WHERE ei.event_id = ? ORDER BY ei.name COLLATE NOCASE, ei.id`),
+    eventItem: db.prepare("SELECT * FROM event_items WHERE event_id = ? AND item_id = ?"),
+    eventItemInsert: db.prepare(`INSERT INTO event_items
+      (event_id, item_id, code, name, qty, state, original_location, original_status, original_held_by, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?)`),
+    eventItemByCode: db.prepare("SELECT * FROM event_items WHERE event_id = ? AND code = ?"),
+    openEventRow: db.prepare(`SELECT ei.*, e.name AS event_name, e.state AS event_state
+      FROM event_items ei JOIN events e ON e.id = ei.event_id
+      WHERE ei.item_id = ? AND ei.state IN ('reserved','out') LIMIT 1`),
+    itemEventHistory: db.prepare(`SELECT ei.*, e.name AS event_name, e.state AS event_state,
+        e.starts_at AS event_starts_at, e.ends_at AS event_ends_at
+      FROM event_items ei JOIN events e ON e.id = ei.event_id
+      WHERE ei.item_id = ? ORDER BY e.starts_at DESC, ei.id DESC LIMIT ?`),
+    eventCounts: db.prepare(`SELECT
+        sum(CASE WHEN state = 'reserved' THEN 1 ELSE 0 END) AS reserved,
+        sum(CASE WHEN state = 'out' THEN 1 ELSE 0 END) AS out,
+        sum(CASE WHEN state = 'returned' THEN 1 ELSE 0 END) AS returned,
+        sum(CASE WHEN state = 'released' THEN 1 ELSE 0 END) AS released,
+        sum(CASE WHEN state = 'lost' THEN 1 ELSE 0 END) AS lost,
+        sum(CASE WHEN state = 'out' AND missing_at IS NOT NULL THEN 1 ELSE 0 END) AS missing
+      FROM event_items WHERE event_id = ?`),
   };
 
   function audit(code, action, actor, before, after, at) {
@@ -349,6 +380,7 @@ export function createStore(db, { log } = {}) {
     if (!before) return undefined;
     const now = nowIso();
     return tx(() => {
+      if (openEventOf(id)) throw new Conflict("item_in_event");
       db.prepare("UPDATE items SET deleted_at = ?, updated_at = ? WHERE id = ?").run(now, now, id);
       stmt.deleteCode.run(before.code);
       audit(before.code, "delete", actor, before, null, now);
@@ -382,6 +414,7 @@ export function createStore(db, { log } = {}) {
     if (newCode === before.code) throw new Conflict("same_code");
     const now = nowIso();
     return tx(() => {
+      if (openEventOf(before.id)) throw new Conflict("item_in_event");
       if (!isFree(newCode)) throw new Conflict("code_taken");
       audit(before.code, "rebind", actor, before, { code: newCode }, now);
       stmt.forgetCode.run(before.code, "rebind", now);
@@ -426,6 +459,7 @@ export function createStore(db, { log } = {}) {
       const item = stmt.byId.get(itemId);
       if (!item) throw new Conflict("not_found");
       if (item.deleted_at) throw new Conflict("deleted");
+      if (openEventOf(item.id)) throw new Conflict("item_in_event");
       if (!item.leaseable) throw new Conflict("not_leaseable");
       // Bins hold "some" units and their qty is a coarse count, but lending more
       // than a bin says it has is still a mistake.
@@ -508,6 +542,347 @@ export function createStore(db, { log } = {}) {
 
   /** Open loans whose promise has passed — the number behind the overdue badge. */
   const countOverdue = () => db.prepare("SELECT count(*) AS n FROM leases WHERE returned_at IS NULL AND due_at < ?").get(nowIso()).n;
+
+  // ------------------------------------------------------------- events §8.14a
+
+  const EVENT_STATES = ["planned", "active", "closed", "cancelled"];
+
+  /** The one open event hold on an item, if any (reserved or out). */
+  const openEventOf = (itemId) => stmt.openEventRow.get(itemId) || null;
+
+  const eventById = (id) => stmt.eventById.get(Number(id)) || null;
+
+  /** Item rows of one event, with the item's current status and location. */
+  const eventItems = (eventId) => stmt.eventItems.all(Number(eventId));
+
+  const eventItemOf = (eventId, itemId) => stmt.eventItem.get(Number(eventId), Number(itemId)) || null;
+
+  /** Counts for the detail/scan pages; absent states come back as zero. */
+  function eventCounts(eventId) {
+    const row = stmt.eventCounts.get(Number(eventId)) || {};
+    const out = {};
+    for (const k of ["reserved", "out", "returned", "released", "lost", "missing"]) out[k] = Number(row[k] || 0);
+    return out;
+  }
+
+  /** Event history of one item, newest first. */
+  const eventsOfItem = (itemId, limit = 20) => stmt.itemEventHistory.all(itemId, limit);
+
+  function cleanEventFields(fields) {
+    const name = String(fields.name ?? "").trim().slice(0, 200);
+    if (!name) throw new Conflict("name_required");
+    const starts = Date.parse(fields.startsAt ?? fields.starts_at);
+    const ends = Date.parse(fields.endsAt ?? fields.ends_at);
+    if (!Number.isFinite(starts) || !Number.isFinite(ends) || ends <= starts) throw new Conflict("range");
+    return {
+      name,
+      place: String(fields.place ?? "").trim().slice(0, 200),
+      starts_at: new Date(starts).toISOString(),
+      ends_at: new Date(ends).toISOString(),
+      notes: String(fields.notes ?? "").slice(0, 4000),
+    };
+  }
+
+  /** Create a planned event. Dates are informational; nothing starts by clock. */
+  function createEvent({ name, place = "", startsAt, endsAt, notes = "", actor }) {
+    const f = cleanEventFields({ name, place, startsAt, endsAt, notes });
+    const now = nowIso();
+    const r = stmt.insertEvent.run(f.name, f.place, f.starts_at, f.ends_at, f.notes, String(actor), now, now);
+    return stmt.eventById.get(Number(r.lastInsertRowid));
+  }
+
+  /** Edit a planned event only; active metadata is frozen (§6.3 r11). */
+  function updateEvent(id, fields, actor) {
+    const before = stmt.eventById.get(Number(id));
+    if (!before) throw new Conflict("not_found");
+    if (before.state !== "planned") throw new Conflict("not_planned");
+    const f = cleanEventFields({
+      name: fields.name ?? before.name,
+      place: fields.place ?? before.place,
+      startsAt: fields.startsAt ?? fields.starts_at ?? before.starts_at,
+      endsAt: fields.endsAt ?? fields.ends_at ?? before.ends_at,
+      notes: fields.notes ?? before.notes,
+    });
+    const now = nowIso();
+    db.prepare(`UPDATE events SET name = ?, place = ?, starts_at = ?, ends_at = ?, notes = ?, updated_at = ?
+      WHERE id = ? AND state = 'planned'`).run(f.name, f.place, f.starts_at, f.ends_at, f.notes, now, before.id);
+    return stmt.eventById.get(before.id);
+  }
+
+  function startEvent(id, actor) {
+    const now = nowIso();
+    const before = stmt.eventById.get(Number(id));
+    if (!before) throw new Conflict("not_found");
+    if (before.state !== "planned") throw new Conflict("not_planned");
+    db.prepare(`UPDATE events SET state = 'active', started_at = ?, started_by = ?, updated_at = ?
+      WHERE id = ? AND state = 'planned'`).run(now, String(actor), now, before.id);
+    return stmt.eventById.get(before.id);
+  }
+
+  function releaseReserved(eventId, actor, now) {
+    db.prepare(`UPDATE event_items SET state = 'released', released_at = ?, released_by = ?, updated_at = ?
+      WHERE event_id = ? AND state = 'reserved'`).run(now, String(actor), now, eventId);
+  }
+
+  function closeEvent(id, actor) {
+    const now = nowIso();
+    return tx(() => {
+      const before = stmt.eventById.get(Number(id));
+      if (!before) throw new Conflict("not_found");
+      if (before.state !== "active") throw new Conflict("not_active");
+      const out = stmt.eventCounts.get(before.id).out || 0;
+      if (out) throw new Conflict("event_has_out_items");
+      releaseReserved(before.id, actor, now);
+      db.prepare(`UPDATE events SET state = 'closed', closed_at = ?, closed_by = ?, updated_at = ?
+        WHERE id = ? AND state = 'active'`).run(now, String(actor), now, before.id);
+      return stmt.eventById.get(before.id);
+    });
+  }
+
+  function cancelEvent(id, actor) {
+    const now = nowIso();
+    return tx(() => {
+      const before = stmt.eventById.get(Number(id));
+      if (!before) throw new Conflict("not_found");
+      if (before.state !== "planned" && before.state !== "active") throw new Conflict("not_open");
+      const out = stmt.eventCounts.get(before.id).out || 0;
+      if (out) throw new Conflict("event_has_out_items");
+      releaseReserved(before.id, actor, now);
+      db.prepare(`UPDATE events SET state = 'cancelled', cancelled_at = ?, cancelled_by = ?, updated_at = ?
+        WHERE id = ? AND state IN ('planned','active')`).run(now, String(actor), now, before.id);
+      return stmt.eventById.get(before.id);
+    });
+  }
+
+  /**
+   * Reserve one whole item for an event (§8.14a). The item must be free: live,
+   * available, no open loan and no other open event hold. The row snapshots where
+   * it came from so return can put it back.
+   */
+  function addEventItem(eventId, itemId, qty, actor) {
+    const n = Number(qty);
+    const now = nowIso();
+    return tx(() => {
+      const event = stmt.eventById.get(Number(eventId));
+      if (!event) throw new Conflict("not_found");
+      if (event.state !== "planned" && event.state !== "active") throw new Conflict("not_open");
+      const item = stmt.byId.get(Number(itemId));
+      if (!item) throw new Conflict("not_found");
+      if (item.deleted_at) throw new Conflict("deleted");
+      if (!Number.isInteger(n) || n < 1 || n > 100000) throw new Conflict("qty_range");
+      if (n > item.qty) throw new Conflict("qty_range");
+      if (stmt.countOpen.get(item.id).n) throw new Conflict("item_busy");
+      if (stmt.openEventRow.get(item.id)) throw new Conflict("item_busy");
+      if (item.status !== "available") throw new Conflict("item_not_available");
+      stmt.eventItemInsert.run(
+        event.id,
+        item.id,
+        item.code,
+        item.name,
+        n,
+        item.location,
+        item.status,
+        item.held_by,
+        String(actor),
+        now,
+        now,
+      );
+      return stmt.eventItem.get(event.id, item.id);
+    });
+  }
+
+  /** Remove a reservation that never left the lab. */
+  function removeEventItem(eventId, itemId, actor) {
+    return tx(() => {
+      const event = stmt.eventById.get(Number(eventId));
+      if (!event) throw new Conflict("not_found");
+      if (event.state !== "planned" && event.state !== "active") throw new Conflict("not_open");
+      const row = stmt.eventItem.get(event.id, Number(itemId));
+      if (!row) throw new Conflict("not_in_event");
+      if (row.state !== "reserved") throw new Conflict("not_reserved");
+      db.prepare("DELETE FROM event_items WHERE id = ?").run(row.id);
+      return row;
+    });
+  }
+
+  /** Take the full reserved quantity out of the lab in one transaction. */
+  function outEventItem(eventId, itemId, actor) {
+    const now = nowIso();
+    return tx(() => {
+      const event = stmt.eventById.get(Number(eventId));
+      if (!event) throw new Conflict("not_found");
+      if (event.state !== "active") throw new Conflict("not_active");
+      const row = stmt.eventItem.get(event.id, Number(itemId));
+      if (!row) throw new Conflict("not_in_event");
+      if (row.state === "out") return { row, already: true };
+      if (row.state !== "reserved") throw new Conflict("not_reserved");
+      const item = stmt.byId.get(row.item_id);
+      if (!item || item.deleted_at) throw new Conflict("not_found");
+      if (item.status !== "available") throw new Conflict("item_not_available");
+      if (item.qty < row.qty) throw new Conflict("no_qty");
+      db.prepare(`UPDATE items SET qty = qty - ?, status = 'in_use', held_by = ?, updated_at = ?
+        WHERE id = ?`).run(row.qty, event.name, now, item.id);
+      db.prepare(`UPDATE event_items SET state = 'out', checked_out_at = ?, checked_out_by = ?, updated_at = ?
+        WHERE id = ?`).run(now, String(actor), now, row.id);
+      audit(item.code, "event_out", actor, null, { event_id: event.id, event_name: event.name, qty: row.qty }, now);
+      return { row: stmt.eventItem.get(event.id, item.id), already: false };
+    });
+  }
+
+  /** Presence check: stamp the row and clear a missing flag. */
+  function checkEventItem(eventId, itemId, actor) {
+    const now = nowIso();
+    return tx(() => {
+      const event = stmt.eventById.get(Number(eventId));
+      if (!event) throw new Conflict("not_found");
+      if (event.state !== "active") throw new Conflict("not_active");
+      const row = stmt.eventItem.get(event.id, Number(itemId));
+      if (!row) throw new Conflict("not_in_event");
+      if (row.state !== "out") throw new Conflict("not_out");
+      const found = Boolean(row.missing_at);
+      db.prepare(`UPDATE event_items SET last_checked_at = ?, last_checked_by = ?, missing_at = NULL,
+        missing_by = NULL, updated_at = ? WHERE id = ?`).run(now, String(actor), now, row.id);
+      if (found) audit(row.code, "event_found", actor, { missing_at: row.missing_at }, { event_id: event.id, event_name: event.name }, now);
+      return { row: stmt.eventItem.get(event.id, row.item_id), found };
+    });
+  }
+
+  /** Toggle the missing flag without changing the item or the hold state. */
+  function markEventItemMissing(eventId, itemId, missing, actor) {
+    const now = nowIso();
+    return tx(() => {
+      const event = stmt.eventById.get(Number(eventId));
+      if (!event) throw new Conflict("not_found");
+      if (event.state !== "active") throw new Conflict("not_active");
+      const row = stmt.eventItem.get(event.id, Number(itemId));
+      if (!row) throw new Conflict("not_in_event");
+      if (row.state !== "out") throw new Conflict("not_out");
+      const wanted = Boolean(missing);
+      if (Boolean(row.missing_at) === wanted) return row;
+      db.prepare("UPDATE event_items SET missing_at = ?, missing_by = ?, updated_at = ? WHERE id = ?").run(
+        wanted ? now : null,
+        wanted ? String(actor) : null,
+        now,
+        row.id,
+      );
+      audit(
+        row.code,
+        wanted ? "event_missing" : "event_found",
+        actor,
+        { missing_at: row.missing_at },
+        { event_id: event.id, event_name: event.name },
+        now,
+      );
+      return stmt.eventItem.get(event.id, row.item_id);
+    });
+  }
+
+  /** Put one out item back, restoring its snapshot where it is still safe. */
+  function returnEventItem(eventId, itemId, actor, channel = "web") {
+    if (channel !== "web" && channel !== "api") throw new Conflict("bad_channel");
+    const now = nowIso();
+    return tx(() => {
+      const event = stmt.eventById.get(Number(eventId));
+      if (!event) throw new Conflict("not_found");
+      if (event.state !== "active") throw new Conflict("not_active");
+      const row = stmt.eventItem.get(event.id, Number(itemId));
+      if (!row) throw new Conflict("not_in_event");
+      if (row.state === "returned") return { row, already: true };
+      if (row.state !== "out") throw new Conflict("not_out");
+      const item = stmt.byId.get(row.item_id);
+      const clearedMissing = Boolean(row.missing_at);
+      if (item) {
+        db.prepare(`UPDATE items SET qty = min(100000, qty + ?), location = ?,
+          status = CASE WHEN status = 'in_use' THEN ? ELSE status END,
+          held_by = CASE WHEN held_by = ? THEN ? ELSE held_by END,
+          updated_at = ? WHERE id = ?`).run(
+          row.qty,
+          row.original_location,
+          row.original_status,
+          event.name,
+          row.original_held_by,
+          now,
+          item.id,
+        );
+        audit(item.code, "event_return", actor, { qty: item.qty }, {
+          event_id: event.id,
+          event_name: event.name,
+          qty: row.qty,
+          location: row.original_location,
+          cleared_missing: clearedMissing,
+        }, now);
+      }
+      db.prepare(`UPDATE event_items SET state = 'returned', returned_at = ?, returned_by = ?,
+        return_channel = ?, missing_at = NULL, missing_by = NULL, updated_at = ? WHERE id = ?`).run(
+        now,
+        String(actor),
+        channel,
+        now,
+        row.id,
+      );
+      return { row: stmt.eventItem.get(event.id, row.item_id), already: false };
+    });
+  }
+
+  /** Write off an out item; the units stay gone and the item becomes missing. */
+  function lostEventItem(eventId, itemId, actor) {
+    const now = nowIso();
+    return tx(() => {
+      const event = stmt.eventById.get(Number(eventId));
+      if (!event) throw new Conflict("not_found");
+      if (event.state !== "active") throw new Conflict("not_active");
+      const row = stmt.eventItem.get(event.id, Number(itemId));
+      if (!row) throw new Conflict("not_in_event");
+      if (row.state !== "out") throw new Conflict("not_out");
+      const item = stmt.byId.get(row.item_id);
+      db.prepare(`UPDATE event_items SET state = 'lost', lost_at = ?, lost_by = ?, updated_at = ?
+        WHERE id = ?`).run(now, String(actor), now, row.id);
+      if (item) {
+        db.prepare(`UPDATE items SET status = 'missing',
+          held_by = CASE WHEN held_by = ? THEN '' ELSE held_by END, updated_at = ? WHERE id = ?`).run(
+          event.name,
+          now,
+          item.id,
+        );
+        audit(item.code, "event_lost", actor, { qty: item.qty }, { event_id: event.id, event_name: event.name, qty: row.qty }, now);
+      }
+      return stmt.eventItem.get(event.id, row.item_id);
+    });
+  }
+
+  /** Start a new presence-check round. */
+  function startEventCheck(eventId, actor) {
+    const now = nowIso();
+    const event = stmt.eventById.get(Number(eventId));
+    if (!event) throw new Conflict("not_found");
+    if (event.state !== "active") throw new Conflict("not_active");
+    db.prepare("UPDATE events SET check_started_at = ?, updated_at = ? WHERE id = ?").run(now, now, event.id);
+    return stmt.eventById.get(event.id);
+  }
+
+  /** Event list (§8.14a), newest start first; `q` matches name or place. */
+  function listEvents(opts = {}) {
+    const where = [];
+    const args = [];
+    if (opts.state && opts.state !== "all") {
+      if (!EVENT_STATES.includes(opts.state)) throw new Conflict("bad_state");
+      where.push("e.state = ?");
+      args.push(opts.state);
+    }
+    const q = String(opts.q ?? "").trim().slice(0, 100);
+    if (q) {
+      const pat = `%${escapeLike(q)}%`;
+      where.push("(e.name LIKE ? ESCAPE '\\' OR e.place LIKE ? ESCAPE '\\')");
+      args.push(pat, pat);
+    }
+    const filter = where.length ? `FROM events e WHERE ${where.join(" AND ")}` : "FROM events e";
+    if (opts.count) return db.prepare(`SELECT count(*) AS n ${filter}`).get(...args).n;
+    return db.prepare(`SELECT e.*,
+        (SELECT count(*) FROM event_items ei WHERE ei.event_id = e.id) AS item_count,
+        (SELECT count(*) FROM event_items ei WHERE ei.event_id = e.id AND ei.state = 'out') AS out_count,
+        (SELECT count(*) FROM event_items ei WHERE ei.event_id = e.id AND ei.state = 'out' AND ei.missing_at IS NOT NULL) AS missing_count
+      ${filter} ORDER BY e.starts_at DESC, e.id DESC LIMIT ? OFFSET ?`).all(...args, opts.limit || 50, opts.offset || 0);
+  }
 
   // ------------------------------------------------------------ members §8.15
 
@@ -704,6 +1079,27 @@ export function createStore(db, { log } = {}) {
     leasesOf,
     leaseById,
     countOverdue,
+    // Events (§8.14a).
+    listEvents,
+    eventById,
+    eventItems,
+    eventItemOf,
+    eventCounts,
+    createEvent,
+    updateEvent,
+    startEvent,
+    closeEvent,
+    cancelEvent,
+    addEventItem,
+    removeEventItem,
+    outEventItem,
+    checkEventItem,
+    markEventItemMissing,
+    returnEventItem,
+    lostEventItem,
+    startEventCheck,
+    eventsOfItem,
+    openEventOf,
   };
 }
 

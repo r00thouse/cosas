@@ -3,7 +3,7 @@
   "info": {
     "title": "cosas API",
     "version": "1.0.0",
-    "description": "Inventory API for the hacklab. Read API.md for the narrative guide.\n\nAuth: `Authorization: Bearer cosas_\u2026` for writes and the inventory list. `GET /items/{code}` needs no token and answers the public item shape. Tokens are created by an admin in the web app at /admin/tokens. A `read` token can only GET; a `write` token can do everything an admin can.",
+    "description": "Inventory API for the hacklab. Read API.md for the narrative guide.\n\nAuth: `Authorization: Bearer cosas_…` for writes and the inventory list. `GET /items/{code}` needs no token and answers the public item shape. Tokens are created by an admin in the web app at /admin/tokens. A `read` token can only GET; a `write` token can do everything an admin can.",
     "license": {
       "name": "MIT"
     }
@@ -51,6 +51,10 @@
     {
       "name": "members",
       "description": "The people who log in, for the tablet's picker"
+    },
+    {
+      "name": "events",
+      "description": "Events hold items for a fair or workshop. A hold snapshots the shelf and restores it on return."
     }
   ],
   "components": {
@@ -175,6 +179,40 @@
         "schema": {
           "type": "string",
           "maxLength": 100
+        }
+      },
+      "eventId": {
+        "name": "eventId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "eventQ": {
+        "name": "q",
+        "in": "query",
+        "description": "Free text over the event name and place.",
+        "schema": {
+          "type": "string",
+          "maxLength": 100
+        }
+      },
+      "eventState": {
+        "name": "state",
+        "in": "query",
+        "description": "`all` (default), `planned`, `active`, `closed` or `cancelled`.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "planned",
+            "active",
+            "closed",
+            "cancelled",
+            "all"
+          ],
+          "default": "all"
         }
       }
     },
@@ -888,6 +926,273 @@
             "type": "integer"
           }
         }
+      },
+      "EventState": {
+        "type": "string",
+        "enum": [
+          "planned",
+          "active",
+          "closed",
+          "cancelled"
+        ]
+      },
+      "EventItemState": {
+        "type": "string",
+        "enum": [
+          "reserved",
+          "out",
+          "returned",
+          "released",
+          "lost"
+        ]
+      },
+      "EventCounts": {
+        "type": "object",
+        "properties": {
+          "reserved": {
+            "type": "integer"
+          },
+          "out": {
+            "type": "integer"
+          },
+          "returned": {
+            "type": "integer"
+          },
+          "released": {
+            "type": "integer"
+          },
+          "lost": {
+            "type": "integer"
+          },
+          "missing": {
+            "type": "integer"
+          }
+        }
+      },
+      "EventItem": {
+        "type": "object",
+        "description": "One item hold inside an event. `qty` is how many units the event took; `item_qty` is what is on the shelf now.",
+        "properties": {
+          "code": {
+            "type": "string",
+            "example": "2h000000nf6h9ssf"
+          },
+          "name": {
+            "type": "string"
+          },
+          "qty": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "state": {
+            "$ref": "#/components/schemas/EventItemState"
+          },
+          "original_location": {
+            "type": "string"
+          },
+          "original_status": {
+            "$ref": "#/components/schemas/Status"
+          },
+          "original_held_by": {
+            "type": "string"
+          },
+          "missing": {
+            "type": "boolean"
+          },
+          "checked_out_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "last_checked_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "returned_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "lost_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "item_status": {
+            "$ref": "#/components/schemas/Status"
+          },
+          "item_qty": {
+            "type": "integer"
+          },
+          "item_location": {
+            "type": "string"
+          },
+          "item_held_by": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Event": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "place": {
+            "type": "string"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/EventState"
+          },
+          "check_started_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "started_by": {
+            "type": "string",
+            "nullable": true
+          },
+          "closed_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "closed_by": {
+            "type": "string",
+            "nullable": true
+          },
+          "cancelled_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "cancelled_by": {
+            "type": "string",
+            "nullable": true
+          },
+          "counts": {
+            "$ref": "#/components/schemas/EventCounts"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EventItem"
+            }
+          }
+        }
+      },
+      "EventInput": {
+        "type": "object",
+        "required": [
+          "name",
+          "starts_at",
+          "ends_at"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "place": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 4000
+          }
+        }
+      },
+      "EventPatch": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "place": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 4000
+          }
+        }
+      },
+      "EventPage": {
+        "type": "object",
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            }
+          },
+          "page": {
+            "type": "integer"
+          },
+          "per_page": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "pages": {
+            "type": "integer"
+          }
+        }
       }
     }
   },
@@ -1553,11 +1858,11 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         }
       }
@@ -1612,7 +1917,7 @@
                 "properties": {
                   "photo": {
                     "type": "string",
-                    "description": "data:image/(jpeg|png|webp);base64,\u2026"
+                    "description": "data:image/(jpeg|png|webp);base64,…"
                   },
                   "photos": {
                     "type": "array",
@@ -2314,6 +2619,754 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/events": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "List events",
+        "description": "Any token or admin session. A `kiosk` token is refused. Returns events without their item holds.",
+        "parameters": [
+          {
+            "$ref": "#/components/schemas/eventState"
+          },
+          {
+            "$ref": "#/components/schemas/eventQ"
+          },
+          {
+            "$ref": "#/components/schemas/page"
+          },
+          {
+            "$ref": "#/components/schemas/perPage"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of events, newest start first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "401": {
+              "$ref": "#/components/responses/Unauthorized"
+            }
+          },
+          "403": {
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            }
+          },
+          "422": {
+            "422": {
+              "$ref": "#/components/responses/Validation"
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Create a planned event",
+        "description": "Needs `write` scope or an admin session. Dates are ISO 8601; `ends_at` must be after `starts_at`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Event created. `Location` points at the event.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "event": {
+                      "$ref": "#/components/schemas/Event"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "401": {
+              "$ref": "#/components/responses/Unauthorized"
+            }
+          },
+          "403": {
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            }
+          },
+          "422": {
+            "422": {
+              "$ref": "#/components/responses/Validation"
+            }
+          }
+        }
+      }
+    },
+    "/events/{eventId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/schemas/eventId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "One event with its holds",
+        "description": "Any token or admin session. Each hold includes the live item fields (`item_status`, `item_qty`, `item_location`, `item_held_by`, `deleted`).",
+        "responses": {
+          "200": {
+            "description": "The event and its `items`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "event": {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Event"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "items": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/components/schemas/EventItem"
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "401": {
+              "$ref": "#/components/responses/Unauthorized"
+            }
+          },
+          "403": {
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            }
+          },
+          "404": {
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Edit a planned event",
+        "description": "Needs `write`. Partial. Refused with `event_not_planned` once the event is active, closed or cancelled.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated event with its holds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "event": {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Event"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "items": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/components/schemas/EventItem"
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "401": {
+              "$ref": "#/components/responses/Unauthorized"
+            }
+          },
+          "403": {
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            }
+          },
+          "404": {
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            }
+          },
+          "409": {
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            }
+          },
+          "422": {
+            "422": {
+              "$ref": "#/components/responses/Validation"
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Edit a planned event (same as PATCH)",
+        "description": "Needs `write`. Behaves like `PATCH`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated event with its holds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "event": {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Event"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "items": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/components/schemas/EventItem"
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "401": {
+              "$ref": "#/components/responses/Unauthorized"
+            }
+          },
+          "403": {
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            }
+          },
+          "404": {
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            }
+          },
+          "409": {
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            }
+          },
+          "422": {
+            "422": {
+              "$ref": "#/components/responses/Validation"
+            }
+          }
+        }
+      }
+    },
+    "/events/{eventId}/start": {
+      "parameters": [
+        {
+          "$ref": "#/components/schemas/eventId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Start an event",
+        "description": "Needs `write`. Freezes the event metadata and makes it active.",
+        "responses": {
+          "200": {
+            "description": "The updated event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "event": {
+                      "$ref": "#/components/schemas/Event"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "401": {
+              "$ref": "#/components/responses/Unauthorized"
+            }
+          },
+          "403": {
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            }
+          },
+          "404": {
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            }
+          },
+          "409": {
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            }
+          }
+        }
+      }
+    },
+    "/events/{eventId}/close": {
+      "parameters": [
+        {
+          "$ref": "#/components/schemas/eventId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Close an event",
+        "description": "Needs `write`. Refused with `event_has_out_items` while any hold is still out. Reservations are released.",
+        "responses": {
+          "200": {
+            "description": "The updated event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "event": {
+                      "$ref": "#/components/schemas/Event"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "401": {
+              "$ref": "#/components/responses/Unauthorized"
+            }
+          },
+          "403": {
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            }
+          },
+          "404": {
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            }
+          },
+          "409": {
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            }
+          }
+        }
+      }
+    },
+    "/events/{eventId}/cancel": {
+      "parameters": [
+        {
+          "$ref": "#/components/schemas/eventId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Cancel an event",
+        "description": "Needs `write`. Refused with `event_has_out_items` while any hold is still out. Reservations are released.",
+        "responses": {
+          "200": {
+            "description": "The updated event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "event": {
+                      "$ref": "#/components/schemas/Event"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "401": {
+              "$ref": "#/components/responses/Unauthorized"
+            }
+          },
+          "403": {
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            }
+          },
+          "404": {
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            }
+          },
+          "409": {
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            }
+          }
+        }
+      }
+    },
+    "/events/{eventId}/check/start": {
+      "parameters": [
+        {
+          "$ref": "#/components/schemas/eventId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Start a presence-check round",
+        "description": "Needs `write`. Moves `check_started_at` to now. A hold counts as checked when `last_checked_at` is at or after this time.",
+        "responses": {
+          "200": {
+            "description": "The updated event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "event": {
+                      "$ref": "#/components/schemas/Event"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "401": {
+              "$ref": "#/components/responses/Unauthorized"
+            }
+          },
+          "403": {
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            }
+          },
+          "404": {
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            }
+          },
+          "409": {
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            }
+          }
+        }
+      }
+    },
+    "/events/{eventId}/items": {
+      "parameters": [
+        {
+          "$ref": "#/components/schemas/eventId"
+        }
+      ],
+      "post": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Reserve an item for an event",
+        "description": "Needs `write`. The item must be live, `available`, not on loan and not on another open event. qty defaults to 1 and may not exceed the shelf count. The whole item is held even for a partial qty.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "code"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "description": "16-char sticker code."
+                  },
+                  "qty": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100000,
+                    "default": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The new hold and event counts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "event_item": {
+                      "$ref": "#/components/schemas/EventItem"
+                    },
+                    "counts": {
+                      "$ref": "#/components/schemas/EventCounts"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "401": {
+              "$ref": "#/components/responses/Unauthorized"
+            }
+          },
+          "403": {
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            }
+          },
+          "404": {
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            }
+          },
+          "409": {
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            }
+          },
+          "410": {
+            "410": {
+              "$ref": "#/components/responses/Gone"
+            }
+          },
+          "422": {
+            "422": {
+              "$ref": "#/components/responses/Validation"
+            }
+          }
+        }
+      }
+    },
+    "/events/{eventId}/items/{code}": {
+      "parameters": [
+        {
+          "$ref": "#/components/schemas/eventId"
+        },
+        {
+          "$ref": "#/components/schemas/code"
+        }
+      ],
+      "delete": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Remove a reservation",
+        "description": "Needs `write`. Only a `reserved` hold can be removed. `204` on success.",
+        "responses": {
+          "204": {
+            "description": "Reservation removed."
+          },
+          "401": {
+            "401": {
+              "$ref": "#/components/responses/Unauthorized"
+            }
+          },
+          "403": {
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            }
+          },
+          "404": {
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            }
+          },
+          "409": {
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            }
+          }
+        }
+      }
+    },
+    "/events/{eventId}/items/{code}/{action}": {
+      "parameters": [
+        {
+          "$ref": "#/components/schemas/eventId"
+        },
+        {
+          "$ref": "#/components/schemas/code"
+        },
+        {
+          "name": "action",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "out",
+              "check",
+              "missing",
+              "return",
+              "lost"
+            ]
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Move one hold through the event workflow",
+        "description": "Needs `write`. `out` takes the reserved units off the shelf; `check` records presence and clears missing; `missing` takes `{missing: boolean}`; `return` restores the shelf; `lost` writes the units off and sets the item to `missing`. Out and return are idempotent (`already: true`).",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "missing": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated hold and event counts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "item": {
+                      "$ref": "#/components/schemas/EventItem"
+                    },
+                    "counts": {
+                      "$ref": "#/components/schemas/EventCounts"
+                    },
+                    "already": {
+                      "type": "boolean"
+                    },
+                    "found": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "401": {
+              "$ref": "#/components/responses/Unauthorized"
+            }
+          },
+          "403": {
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            }
+          },
+          "404": {
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            }
+          },
+          "409": {
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            }
+          },
+          "422": {
+            "422": {
+              "$ref": "#/components/responses/Validation"
+            }
           }
         }
       }

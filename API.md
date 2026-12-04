@@ -197,6 +197,21 @@ admin **browser session**; a token is always refused there.
 | `GET` | `/leases` | The loan book (admin session). |
 | `POST` | `/leases/:id/return` | Close a loan. |
 | `GET` | `/members` | The people who log in (`kiosk`, `write`, personal admin or admin session). |
+| `GET` | `/events` | List events. |
+| `POST` | `/events` | Create a planned event. |
+| `GET` | `/events/:id` | One event with its item holds. |
+| `PATCH`, `PUT` | `/events/:id` | Edit a planned event. |
+| `POST` | `/events/:id/start` | Make the event active. |
+| `POST` | `/events/:id/close` | Close it after every hold is back or written off. |
+| `POST` | `/events/:id/cancel` | Cancel a planned or active event. |
+| `POST` | `/events/:id/check/start` | Begin a new presence-check round. |
+| `POST` | `/events/:id/items` | Reserve an item for the event. |
+| `DELETE` | `/events/:id/items/:code` | Remove a reservation. |
+| `POST` | `/events/:id/items/:code/out` | Check the item out to the event. |
+| `POST` | `/events/:id/items/:code/check` | Record a presence check. |
+| `POST` | `/events/:id/items/:code/missing` | Flag or clear a missing item. |
+| `POST` | `/events/:id/items/:code/return` | Bring the item back. |
+| `POST` | `/events/:id/items/:code/lost` | Write the item off. |
 | `GET` | `/items/:code/photos` | List photos. |
 | `POST` | `/items/:code/photos` | Upload one or more photos. |
 | `GET` | `/items/:code/photos/:id` | Photo bytes. |
@@ -209,8 +224,9 @@ admin **browser session**; a token is always refused there.
 | `DELETE` | `/tokens/:id` | Revoke a token (admin session). |
 
 The index at `GET /` also carries a `capabilities` array — `members`,
-`member-leases`, `kiosk-open-leases`, `setup-qr`, `main-photo`, `item-photos` — so a
-client can tell whether this server supports a feature before it uses it.
+`member-leases`, `kiosk-open-leases`, `setup-qr`, `main-photo`, `item-photos`,
+`public-item`, `events` — so a client can tell whether this server supports a
+feature before it uses it.
 
 ### GET /items
 
@@ -447,6 +463,86 @@ curl -s -X POST "$COSAS/items/$CODE/leases" \
 `write` tokens and admin sessions may still send a typed `borrower`: the web app
 does, and those loans have `"member_id": null`.
 
+### Events
+
+An event holds items while a fair, workshop or loan to a stand is running. The
+event is its own record and every item on it is an `event_item` hold. A hold
+snapshots where the item lived and what state it had, so returning it puts the
+shelf back the way it was. A hold is exclusive for the whole item even when only
+some units are reserved.
+
+An event moves `planned → active → closed`, or `planned|active → cancelled`.
+Dates are informational: the event starts and closes when an admin says so.
+Metadata is frozen once the event is active; items can still be added or removed.
+
+```json
+{
+  "event": {
+    "id": 8, "name": "Feria del barrio", "place": "Plaza",
+    "starts_at": "2026-06-01T09:00:00.000Z", "ends_at": "2026-06-02T18:00:00.000Z",
+    "notes": "Puesto de la asociación", "state": "active",
+    "check_started_at": "2026-06-01T10:00:00.000Z",
+    "created_by": "ana", "created_at": "2026-05-20T10:00:00.000Z",
+    "updated_at": "2026-06-01T09:00:00.000Z",
+    "started_at": "2026-06-01T09:00:00.000Z", "started_by": "ana",
+    "closed_at": null, "closed_by": null,
+    "cancelled_at": null, "cancelled_by": null,
+    "counts": {"reserved": 0, "out": 2, "returned": 1, "released": 0, "lost": 0, "missing": 0}
+  }
+}
+```
+
+`GET /events/:id` adds `items`, an array of holds:
+
+```json
+{
+  "code": "2h000000nf6h9ssf", "name": "Proyector", "qty": 1,
+  "state": "out", "original_location": "Shelf E",
+  "original_status": "available", "original_held_by": "",
+  "missing": false, "checked_out_at": "2026-06-01T09:10:00.000Z",
+  "last_checked_at": "2026-06-01T10:05:00.000Z",
+  "returned_at": null, "lost_at": null,
+  "item_status": "in_use", "item_qty": 0, "item_location": "Shelf E",
+  "item_held_by": "Feria del barrio", "deleted": false
+}
+```
+
+The item fields are the live item, included as a convenience. `qty` on the hold is
+how many units the event took; `item_qty` is what is on the shelf now.
+
+| Verb | Path | Who | Does |
+| --- | --- | --- | --- |
+| `GET` | `/events` | any token or admin session | `?state=planned\|active\|closed\|cancelled\|all`, `q=`, `page`, `per_page`. Answers `{events, page, per_page, total, pages}` without `items`. |
+| `POST` | `/events` | `write` | Create a planned event: `{name, place, starts_at, ends_at, notes}`. `201` with `Location: /api/v1/events/{id}`. |
+| `GET` | `/events/:id` | any token or admin session | One event with `items`. |
+| `PATCH`, `PUT` | `/events/:id` | `write` | Edit any of the four fields while planned. Partial for `PATCH`. |
+| `POST` | `/events/:id/start` | `write` | Freeze metadata and make the event active. |
+| `POST` | `/events/:id/close` | `write` | Close it. Refused while any hold is `out`. |
+| `POST` | `/events/:id/cancel` | `write` | Cancel it. Refused while any hold is `out`; reservations are released. |
+| `POST` | `/events/:id/check/start` | `write` | Start a new presence-check round. The event's `check_started_at` moves to now. |
+| `POST` | `/events/:id/items` | `write` | Reserve `{code, qty}` (qty defaults to 1). `201` with `{event_item, counts}`. |
+| `DELETE` | `/events/:id/items/:code` | `write` | Remove a `reserved` hold. `204`. |
+| `POST` | `/events/:id/items/:code/out` | `write` | Take the reserved units out: `qty` drops, the item becomes `in_use`, `held_by` is the event name. |
+| `POST` | `/events/:id/items/:code/check` | `write` | Record that the item is present. Clears a missing flag. |
+| `POST` | `/events/:id/items/:code/missing` | `write` | `{"missing": true\|false}`. A flag only; the item stays out. |
+| `POST` | `/events/:id/items/:code/return` | `write` | Put the units back, restore the original location, and restore status/held_by when they still belong to the event. |
+| `POST` | `/events/:id/items/:code/lost` | `write` | Write the item off: the hold becomes `lost`, the item becomes `missing`, and the units are not credited back. |
+
+Out and return are idempotent: a second call answers `200` with
+`"already": true` and changes nothing. A check that clears a missing flag answers
+`"found": true`. A normal check is not written to the audit log; out, return,
+missing/found and lost are.
+
+Reserve refuses an item that is deleted, not `available`, on loan, or already on
+another open event. A close or cancel with any `out` hold is `409` with
+`{"error":{"code":"conflict","reason":"event_has_out_items"}}`. The other event
+reasons are `item_busy`, `item_not_available`, `event_not_active`,
+`event_not_planned`, `event_not_open`, `not_in_event`, `not_reserved`, `not_out`
+and `no_qty`.
+
+A `kiosk` token is refused on the whole event subtree: events are admin data, not
+a tablet lend. A `read` token can list and read events but cannot mutate one.
+
 ### GET /export.csv
 
 The same 15 columns as the web export, UTF-8, CRLF, quoted cells, newest last:
@@ -473,10 +569,10 @@ code,name,category,model,serial,location,status,held_by,thanks_to,for_sale,qty,n
 | --- | --- | --- |
 | 400 | `bad_request` | The body is not a JSON object. |
 | 401 | `unauthorized` | Missing, unknown or revoked token. |
-| 403 | `forbidden` | A `read` token or read-only personal principal tried to write, a `kiosk` token tried anything but a loan, or a token tried to manage tokens. |
+| 403 | `forbidden` | A `read` token or read-only personal principal tried to write, a `kiosk` token tried anything but a loan or touched events, or a token tried to manage tokens. |
 | 404 | `not_found` | No such code, item, photo or endpoint. |
 | 405 | `method_not_allowed` | The path exists but not for that verb. |
-| 409 | `conflict` | The sticker is already in use, a restore collided, or a loan cannot be started/closed (not lendable, no units left, already returned). |
+| 409 | `conflict` | The sticker is already in use, a restore collided, a loan cannot be started/closed, or an event action was refused. Event refusals carry `error.reason` (`event_has_out_items`, `item_busy`, `not_in_event`, …). |
 | 410 | `gone` | The item is deleted or the sticker was retired. |
 | 413 | `too_large` | Body over 12 MB, or a photo over 8 MB. |
 | 422 | `validation` | A field is missing, out of range or the wrong type. `fields` names it. |

@@ -9,7 +9,7 @@ Barebones inventory for a hacklab / hackerspace.
 - Node 24, one SQLite file, **two npm dependencies** (QR encode/decode only), no
   framework, no ORM, no bundler, no build step.
 - Login via Kanidm (OIDC, confidential client with secret, PKCE S256, ES256).
-- Every logged-in user is an admin (for now).
+- Admins manage inventory; signed-in members can start loans and run event checklists.
 - QR stickers are generated freely and pre-printed; a code is bound to an item when
   it is first scanned and registered.
 - Add from a phone: `/add` opens the camera, scans a printed sticker, and drops you on
@@ -26,6 +26,9 @@ Barebones inventory for a hacklab / hackerspace.
 - Lending: an admin marks an item *can be lent*; anyone signed in can start a loan from
   their phone, and only the tablet (a `kiosk` token) or an admin marks it returned.
   `/leases` is the admin loan book, with overdue loans badged.
+- Events: an admin reserves items for an event, then anyone signed in scans them out,
+  checks them off, and returns them. The event page tracks missing items, and returns
+  put each item back in the location it came from.
 - Audit: every change is recorded, and `/audit` (admin) lists each one with the
   item's current state and the old → new values; the item page shows its own history.
 - `docker compose` deployment behind the operator's existing nginx (TLS terminated
@@ -61,12 +64,12 @@ How to test it, layer by layer, is in [`TESTING.md`](TESTING.md).
 | [`compose.yaml`](compose.yaml) | Production-shaped: app only, published on all interfaces (firewall it), `${DB_DIR}`/`${PHOTO_HOST_DIR}` bind mounts, knobs from `.env` |
 | [`.env.example`](.env.example) | Operator configuration reference |
 | `server.js`, `store.js`, `api.js`, `tokens.js`, `oidc.js`, `code.js`, `codes.js`, `views.js`, `i18n.js`, `html.js`, `security.js`, `config.js`, `qrcode.js`, `multipart.js`, `photos.js`, `assets.js` | The app: no framework, no build step (three front-end deps: QR encode, QR decode, cropper) |
-| `db/migrations/` | Schema migrations, applied at boot (`001_init` … `008_kiosk_scope`) |
+| `db/migrations/` | Schema migrations, applied at boot (`001_init` … `011_events`) |
 | `public/` | CSS, browser scripts (`app.js`, `scan.js`), `sw.js`, manifest, icons |
 | `package.json`, `package-lock.json` | Runtime deps: `qrcode-generator` (server-side sticker SVG) and `jsqr` (camera decoding, served at `/vendor/jsQR.js`) |
 | `tools/mock-idp/` | Dev-only stand-in for Kanidm (PKCE + ES256, same shape) |
 | `tools/gen-codes.js`, `tools/gen-icons.js` | Sticker codes and PWA icons from the CLI (both zero-dep) |
-| `tools/test/` | Unit (`code`, `upload`, `qr`, `tokens`, `leases`, `audit`) and end-to-end tests (`npm test`, `npm run test:e2e`) |
+| `tools/test/` | Unit (`code`, `upload`, `qr`, `tokens`, `leases`, `events`, `audit`) and end-to-end tests (`npm test`, `npm run test:e2e`) |
 
 ## Production
 
