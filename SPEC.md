@@ -72,16 +72,17 @@ library (see §5.3 for the ~40-line replacement).
 | Actor | Can |
 |---|---|
 | Anonymous (no session) | Open `/r/<code>`. If bound: see the **public** item view (§8.3). If unbound: see a "log in to claim" screen. |
-| Member (logged in) | Everything. Today a member *is* an admin. |
-| Member whose role is `member` (reader) | Reads everything. Writes return 403 with one exception: starting a loan from their own phone (§8.14) — lending is not editing. |
+| Member whose role is `admin` | Everything, including creating, editing, starting and closing events (§8.14a). |
+| Member whose role is `member` (reader) | Reads everything. Writes return 403 with two exceptions: starting a loan from their own phone (§8.14) and handling an event checklist: scan out, check, return, mark missing, or start a check round (§8.14a). Lending and event handling are not editing. |
 | Kanidm user not in the app's group | Cannot log in at all (Kanidm refuses the authorization; the app surfaces `auth.denied`). |
 | Group member without `roles` claim | Logs in as `admin` (v1 default, §5.3 step 6), whether or not the token carries a `groups` claim. |
-| Member of the app group but not of `OIDC_ADMIN_GROUP` | Logs in as `member`: reads everything, every write returns 403. Only when `OIDC_ADMIN_GROUP` is set. |
+| Member of the app group but not of `OIDC_ADMIN_GROUP` | Logs in as `member`: reads everything, every write returns 403 except the two `user` actions (start a loan, handle an event checklist). Only when `OIDC_ADMIN_GROUP` is set. |
 
-There is no admin/member split in the app in v1. The `role` value is carried in the
-session cookie but only values `admin` exist today; the code checks
-`session.role === 'admin'` for every write, so that promoting a second role later
-means changing Kanidm config, not app code.
+There is no editor role: `admin` edits, `member` reads. The route table encodes
+that with two auth values. `member` means **admin only**; `user` means any signed-in
+role. The `user` routes are loan start (§8.14) and event handling (§8.14a): actions a
+reader performs on their phone, not edits. Promoting a role is a Kanidm config
+change, not app code.
 
 ### 4.2 Kanidm configuration (confidential web client + public app client)
 
@@ -439,7 +440,9 @@ CREATE TABLE items_audit (            -- one row per change; the UI is §8.16
   code       TEXT    NOT NULL,        -- code at the time of the event (may be gone)
   action     TEXT    NOT NULL,        -- 'register' | 'update' | 'bulk_update' | 'status' |
                                       -- 'qty' | 'photo_add' | 'photo_replace' | 'photo_remove' |
-                                      -- 'delete' | 'restore' | 'rebind' | 'lease' | 'lease_return'
+                                      -- 'delete' | 'restore' | 'rebind' | 'lease' | 'lease_return' |
+                                      -- 'event_out' | 'event_return' | 'event_missing' |
+                                      -- 'event_found' | 'event_lost'
   actor      TEXT    NOT NULL,        -- session.sub, or 'token:<id>' for the API
   before     TEXT,                    -- JSON snapshot, NULL when there was no old row
   after      TEXT,                    -- JSON snapshot, NULL for delete (soft)
@@ -533,6 +536,77 @@ the phone flow has no member, and adding the column must not invalidate them. Th
 borrower text stays denormalised on the row, so a renamed member does not rewrite
 history; the id says *who* it was.
 
+`011_events.js` adds the event and its item holds (§8.14a). An event is not a loan:
+it has no borrower and no due time, and it snapshots where each item came from so
+the return can put it back. `items.qty` still means "units on the shelf"; taking an
+item out of the lab for an event decrements it exactly like a loan.
+
+```sql
+CREATE TABLE events (
+  id               INTEGER PRIMARY KEY,
+  name             TEXT    NOT NULL,
+  place            TEXT    NOT NULL DEFAULT '',
+  starts_at        TEXT    NOT NULL,        -- ISO-8601 UTC; informational, §8.14a
+  ends_at          TEXT    NOT NULL,
+  notes            TEXT    NOT NULL DEFAULT '',
+  state            TEXT    NOT NULL DEFAULT 'planned'
+                   CHECK (state IN ('planned','active','closed','cancelled')),
+  check_started_at TEXT,                    -- the current checklist round, NULL = none
+  created_by       TEXT    NOT NULL,
+  created_at       TEXT    NOT NULL,
+  updated_at       TEXT    NOT NULL,
+  started_at       TEXT,
+  started_by       TEXT,
+  closed_at        TEXT,
+  closed_by        TEXT,
+  cancelled_at     TEXT,
+  cancelled_by     TEXT
+);
+CREATE INDEX idx_events_when  ON events(starts_at DESC, id DESC);
+CREATE INDEX idx_events_state ON events(state, starts_at DESC, id DESC);
+
+CREATE TABLE event_items (
+  id                INTEGER PRIMARY KEY,
+  event_id          INTEGER NOT NULL REFERENCES events(id),
+  item_id           INTEGER NOT NULL REFERENCES items(id),
+  code              TEXT    NOT NULL,       -- the sticker at the time it was added
+  name              TEXT    NOT NULL,       -- the item name at that time
+  qty               INTEGER NOT NULL CHECK (qty > 0 AND qty <= 100000),
+  state             TEXT    NOT NULL DEFAULT 'reserved'
+                    CHECK (state IN ('reserved','out','returned','released','lost')),
+  original_location TEXT    NOT NULL DEFAULT '',
+  original_status   TEXT    NOT NULL,
+  original_held_by  TEXT    NOT NULL DEFAULT '',
+  missing_at        TEXT,
+  missing_by        TEXT,
+  checked_out_at    TEXT,
+  checked_out_by    TEXT,
+  last_checked_at   TEXT,
+  last_checked_by   TEXT,
+  returned_at       TEXT,
+  returned_by       TEXT,
+  return_channel    TEXT CHECK (return_channel IN ('web','api')),
+  released_at       TEXT,
+  released_by       TEXT,
+  lost_at           TEXT,
+  lost_by           TEXT,
+  created_by        TEXT    NOT NULL,
+  created_at        TEXT    NOT NULL,
+  updated_at        TEXT    NOT NULL
+);
+CREATE INDEX idx_event_items_event ON event_items(event_id, state);
+CREATE INDEX idx_event_items_item  ON event_items(item_id, state);
+-- one open hold per item, across every event: reservation is exclusive (§8.14a)
+CREATE UNIQUE INDEX idx_event_items_open
+  ON event_items(item_id) WHERE state IN ('reserved','out');
+```
+
+The snapshots (`code`, `name`, `original_*`) are historical, like `leases.borrower`:
+renaming the item or moving it does not rewrite an event that already happened.
+`lost` is deliberately absent from the open-hold index: a written-off item must not
+block the event from closing. It is terminal for that event, but the item row still
+exists for a later manual recovery.
+
 `003_photo.js` added a single `items.photo` column (§8.8); `004_item_photos.js`
 replaces it with the `item_photos` table — it creates the table, copies every existing
 file name into it, and drops the column, so an upgraded database keeps its images and
@@ -602,6 +676,35 @@ prepared statements via `db.prepare(...).run/get/all`. `PRAGMA journal_mode=WAL`
      still holds it (rows are never deleted) is refused as well: 409 `err.code_taken`.
    - `rebind` refuses a new code when `hasLiveClaim(newCode)` or when the code is in
      `forgotten_codes`.
+7. **Event lifecycle is manual and one-way.** `planned → active → closed`;
+   `planned|active → cancelled`. Dates are informational: nothing starts or closes
+   an event by clock. Only `active` accepts out/check/return/missing/lost. An event
+   can be closed or cancelled only when it has no `out` row; close/cancel moves every
+   remaining `reserved` row to `released`. `lost` does not block close.
+8. **An event hold is exclusive for the whole item.** `event_items` has at most one
+   row in `reserved` or `out` per `item_id` across all events (partial unique index,
+   §6.2). While such a row exists, `startLease`, `softDelete` and `rebind` refuse the
+   item, even when the hold qty is less than `items.qty`. Adding an item refuses a
+   deleted item, an open lease, an existing open hold, `status != 'available'`, or
+   `qty` outside 1…`items.qty`. Removing is allowed only while `reserved`.
+9. **Out moves units; return puts them back.** Out requires `active` + `reserved`
+   and an item still `status='available'` (otherwise `409 item_not_available`),
+   takes the full reserved qty, decrements `items.qty` (if the shelf no longer has
+   that qty it is `409 no_qty`), sets `status='in_use'` and
+   `held_by = events.name`, and writes `event_out`. Return requires `active` + `out`,
+   adds the qty back (clamped to 100000), restores `location = original_location`
+   unconditionally, restores `status = original_status` only while the item is still
+   `in_use`, restores `held_by = original_held_by` only while it still equals the
+   event name, clears the missing flag, and writes `event_return`. Repeated out or
+   return for the same row is a successful no-op, not a second movement.
+10. **Lost is a write-off, not a return.** Lost requires `active` + `out`, sets the
+    row to `lost`, sets the item to `status='missing'`, clears `held_by` when it is
+    still the event name, leaves the qty decremented, and writes `event_lost`. It is
+    terminal for that event. If the item reappears, an admin edits the item normally
+    (status and qty); it can join a later event.
+11. **Event metadata freezes at start.** Name, place, dates and notes are editable
+    only while `planned`. Add/remove and the checklist stay available while `active`;
+    close and cancel are terminal.
 
 ### 6.4 Timestamps
 
@@ -800,10 +903,26 @@ a redirect. All HTML responses are `text/html; charset=utf-8`.
 | 22c | `POST /r/:code/photo/:photo/move` | member | Reorder one photo (§8.8): `dir=left` swaps it with the previous photo, `dir=right` with the next, `dir=main` puts it first (the list's main photo). A move beyond either edge is a 302 no-op, not an error; a foreign photo id is 404, an unknown `dir` is 422 `err.bad_move`. Successful moves audit `photo_move` with 1-based old → new position and 302 with `?flash=photo_moved`. |
 | 23 | `GET /manifest.webmanifest` | anon | The PWA manifest (§8.10), `application/manifest+json`, `cache-control: no-cache`. |
 | 24 | `GET /sw.js` | anon | The service worker (§8.10) at the origin root so its scope is `/`, `text/javascript; charset=utf-8`, `cache-control: no-cache`. |
-| 25 | `POST /r/:code/lease` | **user** | Start a loan (§8.14). `borrower` (defaults to the session name), `hours` from a preset radio or `hours_custom`, `qty`. 302 `?flash=leased` or `?lease_err=<reason>`. `user` is the one route where a non-admin role may write: lending is not editing. |
+| 25 | `POST /r/:code/lease` | **user** | Start a loan (§8.14). `borrower` (defaults to the session name), `hours` from a preset radio or `hours_custom`, `qty`. 302 `?flash=leased` or `?lease_err=<reason>`. One of the `user` routes where a non-admin role may write: lending is not editing. |
 | 26 | `POST /lease/:id/return` | member | Close a loan (§8.14): sets `returned_at`/`returned_by`/`return_channel`, puts the units back. 302 back with `?flash=returned` or `?lease_err=<reason>`. Near-admin-only: the tablet uses the API with a `kiosk` token. |
 | 27 | `GET /leases` | member | The loan book (§8.14): `state` ∈ open (default) / overdue / closed / all, `q` over borrower, sticker and item name, 50 per page. Filter tabs, a return button per open row, and an overdue count in the header link. |
 | 28 | `GET /audit` | member | The audit log (§8.16): every `items_audit` row, newest first, 50 per page. `q` over sticker, current item name, actor and the JSON snapshots; `action` filters to one action. Each row shows when, the item (current name and code, linked), the item's **state now** (status badge, qty, location, or `deleted`), the action, the actor's display name and the old → new field values. |
+| 29 | `GET /events` | user | Event list (§8.14a): `state` ∈ `planned` / `active` / `closed` / `cancelled` / `all` (default), `q` over name and place, 50 per page. Newest `starts_at` first. Shows name, when, place, state, item count and missing count. |
+| 30 | `GET /events/new` | member | New-event form: name, place, `datetime-local` start and end, notes. |
+| 31 | `POST /events` | member | Create a `planned` event. Validates name, date range, lengths. 302 `/events/<id>?flash=created`. |
+| 32 | `GET /events/:id` | user | Event detail (§8.14a): metadata, counts, item table, checklist links, and the admin actions valid for its state. |
+| 33 | `GET /events/:id/edit` | member | Edit form. Anything but `planned` → 409 `event.err.not_planned`; no silent re-render. |
+| 34 | `POST /events/:id/edit` | member | Update name, place, dates and notes while `planned`; 302 detail with `?flash=updated`. |
+| 35 | `POST /events/:id/start` | member | `planned → active`, stamps `started_at/by`, freezes metadata. 302 detail with `?flash=started`; wrong state → 409 `event.err.not_planned`. |
+| 36 | `POST /events/:id/close` | member | `active → closed` when no item is `out`; every remaining `reserved` row becomes `released`. 302 with `?flash=closed`; any `out` → 409 `event.err.event_has_out_items`; not `active` → 409 `event.err.not_active`. |
+| 37 | `POST /events/:id/cancel` | member | `planned|active → cancelled` when no item is `out`; releases `reserved` rows. 302 with `?flash=cancelled`; any `out` → 409 `event.err.event_has_out_items`; closed/cancelled → 409 `event.err.not_open`. |
+| 38 | `POST /events/:id/check/start` | user | Start a checklist round: set `check_started_at = now` on an `active` event. 302 back with `?flash=check_started`; otherwise 409 `event.err.not_active`. |
+| 39 | `POST /events/:id/items` | member | Add an item by `code` and `qty` (§8.14a). Snapshots location/status/held_by, state `reserved`. 302 detail with `?flash=item_added`; bad code 404, busy item 409, bad qty 422, closed/cancelled → 409 `event.err.not_open`. |
+| 40 | `POST /events/:id/items/:code/remove` | member | Remove a `reserved` row. 302 with `?flash=item_removed`; any other state → 409 `event.err.not_reserved`; closed/cancelled → 409 `event.err.not_open`. |
+| 41 | `POST /events/:id/items/:code/missing` | user | Toggle the missing flag on an `out` row (body `missing=1|0`), writing `event_missing` / `event_found`. 302 back, or `{missing,counts}` when `Accept: application/json`; not `active` → 409 `event.err.not_active`; not `out` → 409 `event.err.not_out`. |
+| 42 | `GET /events/:id/scan` | user | Checklist page (§8.14a) for `mode=out|check|return`, active events only. Camera scanner plus typed-code fallback. Inactive event → 409 `event.err.not_active`; bad mode → 422 `event.err.scan_mode`. |
+| 43 | `POST /events/:id/scan` | user | Handle one scanned/typed code in the selected mode. HTML form posts 302 back with `?flash=out|returned|checked|already`; `Accept: application/json` answers `{ok, code, state, already, counts, item}`. Repeated out/return is `200 already:true`; not `active` → 409 `event.err.not_active`. |
+| 44 | `POST /events/:id/items/:code/lost` | member | Write off one `out` row as `lost` (§8.14a), setting the item to `missing`. 302 with `?flash=lost`; not `active` → 409 `event.err.not_active`; not `out` → 409 `event.err.not_out`. |
 
 There is **no** `/i/<code>` (decision Q30: one path). `/api` is the JSON API
 (§8.12) and its own tree below `/api/v1`; `/admin` holds the admin-only pages
@@ -893,6 +1012,13 @@ both/neither → 422 `err.qty_range`. Toggling the mode is part of the edit form
 rows for this item, newest first — action, actor and the old → new values, with the
 same rendering as `/audit` (§8.16). The rows follow `code_history`, so a rebind
 keeps the history of the retired sticker on the item page.
+
+**Signed-in only — event panel.** When the item has an open event row (`reserved`
+or `out`), the item page shows an **Event** panel: event name (linked), state, qty,
+and the original location. While that row exists the loan panel is replaced by
+`event.item_held` — a reserved item cannot also be lent (§6.3 r8). `returned`,
+`released` and `lost` rows are history and do not show here; the admin audit panel
+keeps them.
 
 ### 8.4 Filtering / search on `GET /`
 
@@ -1194,6 +1320,10 @@ things, and later register each one by scanning it. Nothing is pre-registered �
   `getUserMedia` is unavailable; the page says so (`add.https_hint`). `https://` (the
   nginx/CDN in front) or `localhost` is required. Nothing else on the page depends on
   it.
+- **One decoder, two submit paths.** The event checklist (§8.14a) uses the same
+  `public/scan.js` camera loop, but a read does **not** navigate: it posts the code to
+  the event scan endpoint and keeps the camera running. Only the final "what to do
+  with this code" step differs; decoding stays in one place.
 
 ### 8.10 Responsive UI and PWA
 
@@ -1268,8 +1398,10 @@ of every asset and the bytes of `/sw.js`.
 ### 8.12 JSON API (`/api/v1`)
 
 The same inventory, for other programs: a label printer, a shelf dashboard, a
-home-automation flow, an agent. It is a thin JSON skin over `store.js` — no new
-tables and no new business rules, so the web app and the API cannot disagree.
+home-automation flow, an agent. It is a thin JSON skin over `store.js`: no storage
+and no business rules live in `api.js`, so the web app and the API cannot disagree.
+A feature may have its own tables (events, §8.14a); the API still only parses and
+delegates.
 
 **Placement.** `createApi(cfg, {db, store, tokens, log, sessionOf, readForm, now})`
 in `api.js` owns the whole `/api/v1` subtree. `createApp` (`server.js`) calls
@@ -1290,7 +1422,9 @@ sends its own; JSON needs no CSP). `matchRoute` is untouched.
   Introspection failure is `503 idp_unavailable`, not anonymous access.
 - `scope=read` → `GET` only. `scope=write` → everything an admin can do.
   `scope=kiosk` → only start and close loans (§8.14); it cannot read the loan book,
-  edit items or mint codes.
+  edit items, mint codes or touch events. Events are admin data: `GET /events*`
+  needs `read` or `write`, every event mutation needs `write` (or an admin session),
+  and a kiosk token gets `403` on the whole subtree.
 - A personal Kanidm principal has the same shape: `kind=oidc`, `id`/`sub` from the
   token, `name` from the introspection username. `read` cannot write or lend;
   only `write` (including `cosas_admin`) can. `GET /me` adds `sub` and
@@ -1322,9 +1456,13 @@ boolean in JSON (the column is `0|1`). Codes are case-insensitive on input.
 `POST /items/:code/{status,qty,rebind,restore,leases}`,
 `GET /items/:code/leases`, `GET|POST /items/:code/photos`,
 `GET|DELETE /items/:code/photos/:id`, `GET /leases`,
-`POST /leases/:id/return`, `GET /members`, `POST /bulk`, `GET /codes?n=`,
-`GET /export.csv`, `GET /me`, `GET|POST /tokens`, `DELETE /tokens/:id`,
-`GET /health`.
+`POST /leases/:id/return`, `GET /members`, `GET|POST /events`,
+`GET|PATCH /events/:id`, `POST /events/:id/{start,close,cancel}`,
+`POST /events/:id/check/start`, `POST /events/:id/items`,
+`DELETE /events/:id/items/:code`,
+`POST /events/:id/items/:code/{out,check,missing,return,lost}`, `POST /bulk`,
+`GET /codes?n=`, `GET /export.csv`, `GET /me`, `GET|POST /tokens`,
+`DELETE /tokens/:id`, `GET /health`.
 
 - `POST /items` takes the same fields as the register form. `code` is optional: omit
   it and the server mints one with `freshCode`; send one to claim a printed sticker
@@ -1353,8 +1491,39 @@ boolean in JSON (the column is `0|1`). Codes are case-insensitive on input.
   a member whose last login is 30 days old is `409 member_inactive`.
 - `GET /members?q=&page=&per_page=` lists the directory for a kiosk or `write`
   token (§8.15). `read` tokens and members get `403`.
+- **Events (§8.14a).** `GET /events?state=&q=&page=&per_page=` lists events newest
+  `starts_at` first; each row carries `counts` (see below). `POST /events` takes
+  `{name, place, starts_at, ends_at, notes}` and answers `201` with the event and
+  `Location: /api/v1/events/<id>`; `GET /events/:id` adds the `items` array.
+  `PATCH /events/:id` is a partial merge
+  and is accepted only while `planned` (`409 event_not_planned`). Timestamps are ISO
+  8601 UTC; `ends_at` must be after `starts_at`.
+- `POST /events/:id/{start,close,cancel}` follows the state machine of §8.14a.
+  `POST /events/:id/check/start` stamps a new checklist round.
+- `POST /events/:id/items` takes `{code, qty}` (qty defaults to 1), snapshots the
+  item, and answers `201` with the event row. `DELETE /events/:id/items/:code`
+  removes a `reserved` row only (`204`).
+- `POST /events/:id/items/:code/out` takes the full reserved qty out;
+  `.../check` records a presence check; `.../return` puts it back;
+  `.../missing` takes `{missing: true|false}`; `.../lost` writes it off. All answer
+  the updated `item` row plus `counts`. `out` and `return` are idempotent: a repeat
+  answers `200 {already: true}` and changes nothing.
+- The event JSON is `{id, name, place, starts_at, ends_at, notes, state,
+  check_started_at, created_by, created_at, updated_at, started_at, closed_at,
+  cancelled_at, counts}`; `counts` is
+  `{reserved, out, returned, released, lost, missing}`. Each item row carries
+  `{code, name, qty, state, original_location, original_status, original_held_by,
+  missing, checked_out_at, last_checked_at, returned_at, lost_at}`. Snapshots are
+  historical; `code` is the sticker at add time.
+- Event conflicts use `409` plus an optional `error.reason`: `item_busy` (open
+  lease or open event hold), `item_not_available`, `event_not_active`,
+  `event_not_planned`, `event_not_open`, `event_has_out_items`, `not_in_event`,
+  `not_reserved`, `not_out`, `no_qty`. Validation is `422` (`qty_range` and the
+  field map).
+  `already_out` and `already_returned` are **not** errors: they are the idempotent
+  `200`.
 - `GET /` carries a `capabilities` array so a client can tell an old server from
-  a new one: `["members","member-leases","kiosk-open-leases","setup-qr","main-photo","item-photos","public-item"]`.
+  a new one: `["members","member-leases","kiosk-open-leases","setup-qr","main-photo","item-photos","public-item","events"]`.
 - `GET /codes?n=` mints codes with `freshCode` (1..500); it needs `scope=write`
   because it spends the HMAC code space.
 - Photos: `POST` as JSON `{photo: dataURL}` / `{photos: [dataURL]}`, or multipart
@@ -1376,9 +1545,13 @@ conflict, gone, too_large, validation, rate_limited, internal, idp_unavailable}`
 `503 idp_unavailable` means a personal access token could not be introspected
 because the IdP is unreachable; it is safe to retry. `422` carries a
 per-field map. A loan refused because the member's login is too old is the one
-extra `409` code, `member_inactive` (§8.15). `409` covers a taken sticker, a restore collision, a loan on a
-non-lendable item, a request for more units than the shelf holds, and a return of a
-loan that is already closed. `413` is a body over 12 MB or a photo over 8 MB.
+extra `409` code, `member_inactive` (§8.15). `409` covers a taken sticker, a restore
+collision, a loan on a non-lendable item, a request for more units than the shelf
+holds, a return of a loan that is already closed, and the event conflicts of
+§8.14a. Event conflicts **may** add `error.reason` (for example
+`{"error":{"code":"conflict","reason":"item_busy","message":"…"}}`); clients that
+do not know a reason still have the `409`. `413` is a body over 12 MB or a photo
+over 8 MB.
 
 **Rate limit.** 240 requests per minute per token (per IP when no/invalid token),
 `429` + `Retry-After`. Separate from the page limiters of §5.4.
@@ -1450,9 +1623,9 @@ row, so the history survives edits, and it is the only thing that may change
 | Read the loan book | admin, at `/leases`; over the API only with an admin **session** |
 | Read the open loans of one item | the tablet, over the API with a `kiosk` token (`{open}` only, no history) |
 
-`member` in the route table means "admin only" (§4.1); the one exception is
-`POST /r/:code/lease`, whose route auth is `user`: any signed-in role, nothing
-anonymous.
+`member` in the route table means "admin only" (§4.1). The `user` routes are the
+phone actions: `POST /r/:code/lease` and the event checklist of §8.14a. Any
+signed-in role may use them; anonymous may not.
 
 **Web routes.**
 
@@ -1475,6 +1648,11 @@ sees the loans but no return button; an admin sees the return buttons there and 
 `/leases`. When the shelf count is 0 the form is replaced by a "nothing left"
 hint. The <details> block lists the last ten closed loans.
 
+If the item has an open event hold (`reserved` or `out`), the loan panel is not
+rendered at all: it shows the event panel instead (§8.3), because a reserved item
+cannot be lent. The same rule is enforced in `store.startLease`, not only in the
+page (`item_in_event`).
+
 **Side effects, all inside one transaction** (`store.startLease` /
 `store.returnLease`):
 
@@ -1491,10 +1669,156 @@ hint. The <details> block lists the last ten closed loans.
   says `0` — a lease is not an inventory adjustment (`/qty` is).
 
 Refusal reasons (web `lease_err`, API `409` unless noted): `not_leaseable`,
-`no_qty` (asked for more than is on the shelf), `already_returned`, plus the
-shared `qty_range`/`hours_range`/`borrower_required` (`422` over the API) and
+`no_qty` (asked for more than is on the shelf), `already_returned`, `item_in_event`
+(the whole item is reserved for an open event, §8.14a), plus the shared
+`qty_range`/`hours_range`/`borrower_required` (`422` over the API) and
 `not_found` (`404`), `deleted` (`410`). `member_inactive` is the kiosk's own
-`409` (§8.15).
+`409` (§8.15). A loan refused for an event hold is a `409 conflict` over the API,
+with `reason: "item_in_event"`.
+
+### 8.14a Events (`/events`, `/events/:id/scan`)
+
+An event is a time-boxed hold on inventory: a workshop, a fair, a repair day. It is
+**not a loan**. There is no borrower, no due time and no overdue state. An event
+reserves items, marks them out when they leave the lab, checks them while they are
+away, and puts them back where they came from.
+
+**Who may do what.**
+
+| Action | Who |
+|---|---|
+| Create, edit, start, close or cancel an event | admin |
+| Add or remove an item; write one off as lost | admin |
+| List and view events; use the checklist (out, check, return, missing); start a check round | any signed-in person |
+| API reads | `read` or `write` token, or admin session |
+| API mutations | `write` token or admin session; `kiosk` is `403` on the whole subtree |
+
+The `user` routes are the phone actions: a reader may scan an item out of the lab
+and back, but may not create the event or change its item list. This is the same
+exception as starting a loan (§4.1).
+
+**Lifecycle.** `planned → active → closed`; `planned|active → cancelled`. The
+dates are informational: nothing starts or closes by clock. The admin presses
+**Start** when the items actually leave and **Close** after the last one is back.
+
+- **planned** — the item list is editable, and every `reserved` row already blocks
+  that item from being lent, deleted or rebound (§6.3 r8). This is the packing
+  phase: the event owns the items before they leave.
+- **active** — name, place, dates and notes are frozen (§6.3 r11), so `held_by` and
+  the audit trail stay truthful. Add/remove and the checklist are available.
+  `mode=out` takes reserved items out; `mode=check` and `mode=return` handle items
+  already out.
+- **closed** — terminal. Every remaining `reserved` row becomes `released` (it never
+  moved, so there is nothing to restore). `returned` and `lost` stay as history.
+- **cancelled** — terminal. Same release of `reserved` rows; `returned`/`lost` stay.
+
+A mutation that needs an open event (`planned` or `active`) on a closed or cancelled
+one is `409 event.err.not_open`.
+
+Close and cancel refuse while any row is `out` (`409 event_has_out_items`): an item
+cannot be abandoned in the field. Resolve each one by returning it or, if it is
+really gone, writing it off as `lost`. A `lost` row does not block close.
+
+**Adding an item.** The admin enters a sticker code and a qty (default 1). The item
+must be live, `status = 'available'`, have no open lease, and have no other open
+event row. `qty` must be 1…`items.qty`. The row snapshots `code`, `name`,
+`original_location`, `original_status` and `original_held_by`, and starts
+`reserved`. Adding is by code only in v1: there is no separate event picker.
+
+Reservation is **exclusive for the whole item**, even when `qty` is less than
+`items.qty`. That is deliberate: the event will restore one location and one status,
+and a second holder would make the return ambiguous. The partial unique index in
+§6.2 is the last line of defence; the store checks the same rules inside the
+transaction and answers `409 item_busy`.
+
+Removing is allowed only while the row is `reserved`. Once it is `out`, it must be
+returned or written off first.
+
+**Taking items out (`mode=out`).** Only an `active` event, a `reserved` row and an
+item still `status='available'` (otherwise `409 item_not_available`). The scan
+takes the **full reserved qty** in one step (decision Q51); there is no partial
+checkout. In one transaction:
+
+- `items.qty -= qty` (must still be enough; otherwise `409 no_qty`);
+- `items.status = 'in_use'`, `items.held_by = events.name`;
+- row `state = 'out'`, `checked_out_at/by = now/actor`;
+- audit `event_out` with the event name and qty.
+
+A repeat scan of an `out` row is a successful no-op (`200 {already: true}`), not a
+second decrement and not another audit row.
+
+**Checking (`mode=check`).** A check is a presence log, not an inventory movement.
+`POST /events/:id/check/start` stamps `events.check_started_at = now`, beginning a
+new round. On the scan page, **Check progress** is:
+
+```
+out rows whose last_checked_at >= check_started_at  /  all out rows
+```
+
+With no round started, every `out` row is shown as unchecked and the page offers
+**Start check**. Scanning an `out` row sets `last_checked_at/by = now/actor` and
+clears its missing flag; if the flag was set, that check also writes `event_found`
+(the only audit row a check can produce). A normal check is **not** audited per
+scan: the round timestamp and the row timestamps are the record. The page keeps the
+camera running and updates the row in place, so a person can walk the shelf and scan
+everything without reloading.
+
+**Missing.** `POST /events/:id/items/:code/missing` toggles `missing` on an `out`
+row (`{missing: true|false}`), writing `event_missing` or `event_found`; setting
+the same value is a no-op. It is a flag, not a status change: the item stays `out`
+and `in_use`. A later check or return clears it. Missing items block close like any
+other `out` row; resolve them by finding the item or writing it off.
+
+**Returning (`mode=return`).** Only an `active` event and an `out` row. In one
+transaction:
+
+- `items.qty += qty` (clamped to 100000);
+- `items.location = original_location` **unconditionally** — the event promised to
+  put it back;
+- `items.status = original_status` **only while the item is still `in_use`**, so a
+  manual `broken` or `missing` is not overwritten;
+- `items.held_by = original_held_by` **only while it still equals the event name**,
+  so a manual reassignment survives;
+- row `state = 'returned'`, `returned_at/by`, `return_channel = 'web'|'api'`,
+  missing cleared (the `event_return` details record whether it was);
+- audit `event_return` with the event name, qty, restored location and whether it
+  cleared a missing flag.
+
+A repeat return is `200 {already: true}`. The original status is normally
+`available`; restoring it is what makes the item lendable again.
+
+**Lost.** Admin only, `active` + `out`. In one transaction: row `state = 'lost'`,
+`lost_at/by`; `items.status = 'missing'`; `held_by` cleared when it is still the
+event name; the qty stays decremented (the units are gone). Audit `event_lost`.
+`lost` is terminal for that event and does not block close. If the item reappears,
+an admin edits the item normally (status and qty); it can join a later event.
+
+**Item page.** While a row is `reserved` or `out`, the item page shows an **Event**
+panel (name, state, qty, original location) and hides the loan panel (§8.3). A
+`returned`, `released` or `lost` row is history and does not block by itself; a
+`lost` item is still `missing` until an admin recovers it.
+
+**Scan page (`/events/:id/scan?mode=out|check|return`).** One page, three verbs,
+active events only. It shows the event name, the relevant rows and the progress
+count. The camera uses the same decoder as `/add` (§8.9), but a read does not
+navigate: it posts the code to `POST /events/:id/scan` and keeps scanning. The page
+also has a typed-code form that works with JavaScript off. A successful HTML post
+redirects back with `?flash=out|returned|checked|already`; the JS path sends
+`Accept: application/json` and receives
+`{ok, code, state, already, counts, item}`. A code that is not in this event is
+`409 not_in_event`; an unknown sticker is `404`. The client debounces the same code
+for two seconds so a sticker in front of the lens does not produce a burst of
+requests. `lost` is not on this page: it is a deliberate admin write-off on the
+event detail.
+
+**Validation.** `name` is required, ≤200; `place` ≤200; `notes` ≤4000;
+`starts_at`/`ends_at` are required; the web form sends `datetime-local` values
+parsed in the server's local timezone, the API sends ISO 8601, and both are stored
+as ISO UTC; `ends_at` must be after `starts_at`. A bad range is a `422` with
+`event.err.range`; a missing name is a `422` with `event.err.name_required`.
+`state` in the list is one of `planned|active|closed|cancelled|all`; `q` is ≤100.
+The store does every event mutation in one `BEGIN`/`COMMIT`; the partial unique
+index turns a race for the same item into `409 item_busy`.
 
 ### 8.15 Members (the tablet's people)
 
@@ -1582,9 +1906,18 @@ API, no new migration.
 | `photo_replace` | the old → new photo name |
 | `photo_move` | the photo name and its old → new 1-based position |
 | `lease`, `lease_return` | borrower, qty, due time and channel (lease) or borrower and qty (return) |
+| `event_out` | event name, qty taken out |
+| `event_return` | event name, qty returned, restored location, and whether it cleared a missing flag |
+| `event_missing`, `event_found` | event name and qty (the flag is set or cleared) |
+| `event_lost` | event name, qty written off, and that the item became `missing` |
 
 - Empty inputs mean "unchanged"; the action filter is applied in SQL, not by
   hiding rendered rows. Pagination links keep `q` and `action`.
+- Event actions carry `event_id` and `event_name` in the `after` snapshot so a
+  cancelled event still explains itself. Normal checklist scans are not audit rows:
+  `check_started_at` and `last_checked_at` are the presence record, and auditing
+  every scan would bury the inventory changes. Clearing a missing flag is the one
+  exception: it writes `event_found`.
 
 **The item page** (§8.3) shows the same details for the item's last 20 rows inside
 an **Audit** panel, admin only. Rows match every code the item ever had: the
@@ -1621,7 +1954,7 @@ this list — extend the list first, in the spec, if a page needs a new string):
 ```
 app.title, app.subtitle
 nav.home, nav.print, nav.login, nav.logout, nav.ui_lang, nav.export, nav.add,
-nav.tokens, nav.leases, nav.audit
+nav.tokens, nav.leases, nav.events, nav.audit
 auth.login_cta, auth.must_login, auth.must_login_detail, auth.denied,
 auth.callback_error
 scan.public_title, scan.not_found, scan.not_found_detail, scan.revoked,
@@ -1689,7 +2022,43 @@ audit.action.update, audit.action.bulk_update, audit.action.status,
 audit.action.qty, audit.action.photo_add, audit.action.photo_replace,
 audit.action.photo_remove, audit.action.photo_move, audit.action.delete,
 audit.action.restore,
-audit.action.rebind, audit.action.lease, audit.action.lease_return
+audit.action.rebind, audit.action.lease, audit.action.lease_return,
+audit.action.event_out, audit.action.event_return, audit.action.event_missing,
+audit.action.event_found, audit.action.event_lost
+events.title, events.intro, events.new, events.search, events.search_placeholder,
+events.filter_state, events.filter_all, events.filter_planned,
+events.filter_active, events.filter_closed, events.filter_cancelled,
+events.empty, events.col_name, events.col_when, events.col_place,
+events.col_state, events.col_items, events.col_missing, events.pager
+event.new_title, event.edit_title, event.name, event.place, event.starts,
+event.ends, event.notes, event.when, event.counts, event.check_progress,
+event.items, event.no_items, event.add_item, event.add_code, event.add_qty,
+event.add_submit, event.remove, event.edit, event.start, event.close,
+event.cancel, event.start_confirm, event.close_confirm, event.cancel_confirm,
+event.remove_confirm, event.lost_confirm, event.close_blocked,
+event.check_start, event.check_started, event.check_hint,
+event.scan_out, event.scan_check, event.scan_return, event.scan_title,
+event.scan_hint, event.scan_pending, event.scan_checked, event.scan_already,
+event.typed_code, event.typed_submit, event.last_check, event.never_checked,
+event.mark_missing, event.mark_found, event.mark_lost, event.lost_hint,
+event.item_held, event.item_reserved, event.item_out,
+event.col_item, event.col_qty, event.col_state, event.col_last_check,
+event.col_actions
+event.flash.created, event.flash.updated, event.flash.started,
+event.flash.closed, event.flash.cancelled, event.flash.item_added,
+event.flash.item_removed, event.flash.check_started, event.flash.out,
+event.flash.returned, event.flash.checked, event.flash.missing,
+event.flash.found, event.flash.lost
+event.state.planned, event.state.active, event.state.closed,
+event.state.cancelled
+event.item_state.reserved, event.item_state.out, event.item_state.returned,
+event.item_state.released, event.item_state.lost
+event.err.name_required, event.err.range, event.err.not_planned,
+event.err.not_active, event.err.not_open, event.err.item_busy,
+event.err.item_not_available,
+event.err.qty_range, event.err.no_qty, event.err.not_in_event,
+event.err.not_reserved, event.err.not_out, event.err.event_has_out_items,
+event.err.scan_mode
 
 footer.made_by
 ```
@@ -1776,6 +2145,15 @@ and the request id.
 /codes/svg                SVG download of the sheet
 /export.csv               CSV export
 /leases                   admin loan book (?state=open|overdue|closed|all, q)
+/events                   event list; POST creates (admin)
+/events/new               admin new-event form
+/events/:id               event detail (any signed-in person)
+/events/:id/edit          admin edit form, POST updates (planned only)
+/events/:id/start|close|cancel POST, admin lifecycle
+/events/:id/check/start   POST, start a checklist round (any signed-in person)
+/events/:id/items         POST, add an item by code (admin)
+/events/:id/items/:code/remove|missing|lost POST
+/events/:id/scan          checklist GET, POST one code (?mode=out|check|return)
 /audit                    admin audit log (?q=, action=, page=, §8.16)
 /r/:code/lease            POST, start a loan (any signed-in person, §8.14)
 /lease/:id/return         POST, close a loan (admin on the web, tablet over the API)
@@ -2081,9 +2459,9 @@ Environment: `./dev.sh` (starts the app with `node --watch` and the mock IdP on
     return everything (LIKE escaping).
 17. **Export**: `/export.csv` downloads with all rows and RFC-4180 quoting around
     a notes field containing a comma and newline.
-18. **i18n completeness**: every string on every page is translated in both `en`
-    and `es` (manually flip language on each page); no raw key like `item.notes`
-    is ever visible.
+18. **i18n completeness**: every string on every page — including the event list,
+    detail, form and checklist — is translated in both `en` and `es` (manually flip
+    language on each page); no raw key like `item.notes` is ever visible.
 19. **Security headers**: response has CSP, `X-Frame-Options: DENY`,
     `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
 20. **Prod-shaped run**: with `PUBLIC_ORIGIN=https://...` the session cookie gains
@@ -2107,11 +2485,11 @@ Environment: `./dev.sh` (starts the app with `node --watch` and the mock IdP on
     `/r/<code>`, and `/add?code=nope` re-renders the scanner with the "unknown
     sticker" error. No code is reserved by visiting the page — stickers stay
     stateless (§8.9).
-25. **Mobile layout**: at a 390 px viewport the item list is a card stack with no
-    horizontal scrolling, every button/nav link is at least 44 px tall, and the
-    header wraps instead of overflowing. Printing still gives 4 × 11 stickers per
-    A4 page, and Ctrl+P on `/codes` prints the stickers only (no header, nav,
-    buttons, links, footer or hints).
+25. **Mobile layout**: at a 390 px viewport the item list and the event detail are
+    card stacks with no horizontal scrolling, every button/nav link is at least
+    44 px tall, and the header wraps instead of overflowing. Printing still gives
+    4 × 11 stickers per A4 page, and Ctrl+P on `/codes` prints the stickers only (no
+    header, nav, buttons, links, footer or hints).
 26. **PWA**: `/manifest.webmanifest` parses as JSON with `display: standalone` and
     the 192/512 icons; the browser offers "Install"; `/sw.js` is served from the root
     with a JavaScript content type. With devtools set to offline, reloading a page
@@ -2207,6 +2585,50 @@ Environment: `./dev.sh` (starts the app with `node --watch` and the mock IdP on
     `/audit` links them to the current code. Log in as a member → `/audit` is
     **403** and the item page has no Audit panel.
 
+37. **Event planning (§8.14a)**: as an admin create an event with a name, place,
+    start and end; an end before the start is **422**. Open it, add a lendable item
+    with qty 2 → the item stays `available` and qty 2 on the shelf, but its page now
+    shows the **Event** panel and no loan panel. A second event refuses the same
+    item (`409 item_busy`), and starting a loan is refused with `item_in_event`.
+    Remove the row while it is `reserved` → the item is free again; add it back.
+    A member can open `/events` and the detail, but `/events/new` is **403**, and so
+    is posting the create form by hand.
+38. **Out and check**: start the event; the edit form is now **409**. As a *member*,
+    open `/events/<id>/scan?mode=out`, scan the sticker (or type it) → qty drops by
+    the full reserved qty, status is **in use**, `held_by` is the event name, and the
+    row says `out`; scanning the same code again answers `already` and does not
+    decrement twice. Start a check round, scan one of two out items → progress says
+    `1 of 2`; scanning the second completes it. A normal check writes no audit row.
+    With JavaScript off the typed form produces the same
+    result after the redirect.
+39. **Missing and return**: mark an out row missing → it is flagged, still `out`, and
+    the event detail counts it. Try to close → **409 `event_has_out_items`**. Scan
+    the missing item in `mode=check` → the flag clears. Return it in `mode=return` →
+    qty is back, the location is the snapshot, status returns to `available`, and the
+    audit shows `event_return`. Return it again → `already`, no second qty change.
+    Manually set the item `broken` while another is out, then return it → it stays
+    `broken`, but qty and location are restored.
+40. **Close, cancel and lost**: with one item out, **Lost** it as an admin → the row
+    is `lost`, the item is `missing`, the qty stays out, and close now succeeds.
+    Close the event → any remaining `reserved` row is `released` and the event is
+    `closed`; no scan page accepts it. Create a second event, reserve an item, then
+    cancel it → the row is `released` and the item can be lent. A close or cancel
+    with an `out` row is **409** and changes nothing.
+41. **Event permissions**: a member can scan out/check/return, mark missing and start
+    a check round, but every admin route (create, edit, start, close, cancel,
+    add/remove, lost) is **403** and the buttons are absent. On the API, a `read`
+    token can `GET /events` and `GET /events/<id>` but every event POST/PATCH/DELETE
+    is **403**; a `write` token can run the whole flow; a `kiosk` token gets **403**
+    on `/events` and on every event endpoint.
+42. **Event API**: `POST /api/v1/events` returns `201` with the event and its
+    `counts`; `POST /events/<id>/items` returns `201`; `POST .../out` returns the
+    item and counts, and repeating it returns `200 {"already":true}`. `POST
+    .../missing {"missing":true}` sets the flag; `.../return` restores. A second
+    event's add for the same item is `409` with
+    `{"error":{"code":"conflict","reason":"item_busy"}}`. `GET /api/v1` lists
+    `"events"` in `capabilities`, and `API.md` plus `openapi.json` describe every
+    event endpoint and the new audit actions.
+
 ---
 
 ## 13. Build order (for the implementing agent)
@@ -2253,6 +2675,14 @@ app bootable.
    the open-only kiosk read, and the setup QR on the kiosk token page.
 9e. Audit (§8.16): `store.listAudit`/`auditOfItem` (no migration, the table exists),
    the shared detail renderer, the item-page panel, then `GET /audit`.
+9f. Events (§8.14a): `011_events.js`; the store functions
+   (`listEvents`/`eventById`/`createEvent`/`updateEvent`/`startEvent`/`closeEvent`/
+   `cancelEvent`/`addEventItem`/`removeEventItem`/`outEventItem`/`checkEventItem`/
+   `returnEventItem`/`markEventItemMissing`/`lostEventItem`/`startEventCheck`/
+   `eventsOfItem`/`openEventOf`); the `user` routes and `member` guards; the list,
+   form, detail and scan pages; the scanner's non-navigating mode; the item-page
+   event panel; the loan/delete/rebind guards; then the API endpoints, `API.md` and
+   `openapi.json`.
 10. Walk §12 top to bottom and fix what fails. Do not "improve" anything outside
     the spec; if something is genuinely missing, add it here as a dated v1.1 item
     first.
@@ -2292,3 +2722,11 @@ app bootable.
 | Q46 | A member may borrow for 30 days after the last login, checked on read | the window is the only defence against lending to somebody who left, and it costs no scheduler: `last_login_at` is refreshed by signing in, so the fix is always in the person's hands. A column on `members` ("active") would need an admin to flip it back |
 | Q47 | The kiosk reads `GET /items/:code/leases` as `{open}` only, and gets a setup QR on its one-time token page instead of a config file | the tablet needs the loans on the item in front of it and nothing else, so the history never leaves the server for that token. The QR carries the server address and the token in one scan; it is rendered once and never stored, so the credential lives where the existing rules already put it — in the admin's browser and the tablet |
 | Q35 | A staged photo arms `beforeunload`; the browser's own dialog asks before it is lost | the field only exists in that page, so a link, the back button or a reload deletes the picture with nothing to show for it. Our own confirm markup cannot do this (it needs a server round trip and the photo is already gone), and a custom sentence would be a new §9.2 key the browser then overrides anyway |
+| Q48 | Events get their own `events` and `event_items` tables, not rows in `leases` | an event has no borrower and no due time, and it must snapshot the original location so the return can put the item back. Reusing a loan would either lie in `/leases` or add event-only columns to the loan table; two tables keep each history honest |
+| Q49 | The event lifecycle is manual (`planned → active → closed`), and the dates are informational | a Hacklab event starts when the van is loaded, not at the minute typed into a form. A scheduler would add a background process and a way to be wrong; an admin pressing Start/Close is the real-world truth |
+| Q50 | A reservation is an exclusive hold on the **whole item**, even when `qty` is partial | the event restores one location and one status. If a loan or a second event could hold the other units, the return would have to guess which location/status to restore, and two holders would fight over `held_by`. The partial unique index makes the rule cheap to enforce |
+| Q51 | One out-scan takes the full reserved qty; there is no partial checkout | a person scanning a bin at the door is saying "this whole line leaves now". A partial out would need a second qty prompt on the scanner and a rule for the remainder; reserving the exact qty at add time is the place to be precise |
+| Q52 | Check is a presence log plus an explicit missing flag, with a persisted round (`check_started_at`) | the useful question during an event is "which items have I seen this round?", not "did the row change?". Storing a round timestamp avoids clearing every row, keeps previous checks as history, and needs no per-scan audit row for a normal check (clearing a missing flag writes `event_found`) |
+| Q53 | `lost` is a write-off that lets the event close; it is not a return | an item that never comes back must not block the event forever. Keeping the qty decremented and the item `missing` matches the physical truth; if it reappears, the normal item edit is the recovery path, so no event-specific "found" state is needed |
+| Q54 | Admins manage events; any signed-in reader may run the checklist; the API keeps `kiosk` loans-only | the people at the event are members, not admins, and scanning out/back is a phone action like starting a loan. Creating the event and writing off inventory stay admin. The kiosk token's contract is deliberately narrow, so it does not grow a second meaning |
+| Q55 | Event metadata freezes at Start, while add/remove stays available | `held_by` stores the event name, so renaming the event mid-flight would make the item page and audit trail point at a name that no longer exists. Add/remove does not rewrite history, so it can stay open while the event is running |
