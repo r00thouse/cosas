@@ -17,6 +17,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientIp, createLimiter } from "./security.js";
+import { dateInZone, parseDateTime } from "./time.js";
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const API_PREFIX = "/api/v1";
@@ -721,8 +722,8 @@ export function createApi(cfg, { db, store, tokens, appTokens = null, log, sessi
     if (!name) errors.name = "required";
     if (!starts) errors.starts_at = "required";
     if (!ends) errors.ends_at = "required";
-    const startMs = Date.parse(starts);
-    const endMs = Date.parse(ends);
+    const startMs = parseDateTime(starts);
+    const endMs = parseDateTime(ends);
     if (starts && !Number.isFinite(startMs)) errors.starts_at = "ISO 8601";
     if (ends && !Number.isFinite(endMs)) errors.ends_at = "ISO 8601";
     if (!errors.starts_at && !errors.ends_at && endMs <= startMs) errors.ends_at = "after starts_at";
@@ -1171,7 +1172,7 @@ export function createApi(cfg, { db, store, tokens, appTokens = null, log, sessi
     for (const r of rows) {
       lines.push(cols.map((k) => cell(k === "photos" ? counts.get(r.id) || 0 : r[k])).join(","));
     }
-    const day = new Date(now()).toISOString().slice(0, 10);
+    const day = dateInZone(now());
     const body = Buffer.from(lines.join("\r\n") + "\r\n", "utf8");
     res.writeHead(200, {
       "content-type": "text/csv; charset=utf-8",

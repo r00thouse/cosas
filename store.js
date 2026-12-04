@@ -4,6 +4,8 @@
 // Code ownership: `items.code` is the canonical CURRENT code of the item (UNIQUE);
 // `item_codes` is the claim of live items; a retired code survives only in
 // `code_history` and `forgotten_codes`.
+import { parseDateTime } from "./time.js";
+
 const EDITABLE = ["name", "category", "model", "serial", "location", "status", "held_by", "thanks_to", "for_sale", "leaseable", "qty_mode", "qty", "notes"];
 /** Loan channels, kept in sync with the CHECK in migration 007 (§8.14). */
 const LEASE_CHANNELS = ["web", "kiosk", "api"];
@@ -571,8 +573,8 @@ export function createStore(db, { log } = {}) {
   function cleanEventFields(fields) {
     const name = String(fields.name ?? "").trim().slice(0, 200);
     if (!name) throw new Conflict("name_required");
-    const starts = Date.parse(fields.startsAt ?? fields.starts_at);
-    const ends = Date.parse(fields.endsAt ?? fields.ends_at);
+    const starts = parseDateTime(fields.startsAt ?? fields.starts_at);
+    const ends = parseDateTime(fields.endsAt ?? fields.ends_at);
     if (!Number.isFinite(starts) || !Number.isFinite(ends) || ends <= starts) throw new Conflict("range");
     return {
       name,

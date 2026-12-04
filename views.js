@@ -5,6 +5,7 @@ import { pretty as prettyCode, stickerLines } from "./code.js";
 import { STATUSES, QTY_MODES, AUDIT_ACTIONS } from "./store.js";
 import { MAX_PHOTOS } from "./photos.js";
 import { qrMatrix, matrixToSvg } from "./qrcode.js";
+import { formatDateTime } from "./time.js";
 
 const SEED_CATEGORIES = [
   "monitor", "laptop", "desktop", "server", "sbc", "phone", "tablet", "hdd", "ssd",
@@ -686,12 +687,7 @@ function statusButtons(c, item) {
 }
 
 export function fmtDate(lang, iso) {
-  if (!iso) return "";
-  try {
-    return new Intl.DateTimeFormat(lang, { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
-  } catch {
-    return iso;
-  }
+  return formatDateTime(lang, iso);
 }
 
 // ------------------------------------------------------------ audit (§8.16)

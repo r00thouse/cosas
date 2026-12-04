@@ -19,6 +19,8 @@ Barebones inventory for a hacklab / hackerspace.
   photo), and an optional main-photo thumbnail in the list.
 - Responsive from a 390 px phone up, installable as a PWA, works offline for the shell.
 - Two languages: en, es.
+- Dates are stored as UTC and shown in `America/La_Paz` (UTC−4); event
+  `datetime-local` values are interpreted there.
 - A JSON API at `/api/v1` with admin-created tokens (`read`, `write`, or `kiosk` for
   the loan tablet); `GET /items/<code>` works without a token for the public item
   fields. Plus the [API guide](API.md) and an OpenAPI description served by the app
@@ -63,7 +65,7 @@ How to test it, layer by layer, is in [`TESTING.md`](TESTING.md).
 | [`dev.sh`](dev.sh) | Powers on / off / resets / smoke-tests the local platform (plain node, no build) |
 | [`compose.yaml`](compose.yaml) | Production-shaped: app only, published on all interfaces (firewall it), `${DB_DIR}`/`${PHOTO_HOST_DIR}` bind mounts, knobs from `.env` |
 | [`.env.example`](.env.example) | Operator configuration reference |
-| `server.js`, `store.js`, `api.js`, `tokens.js`, `oidc.js`, `code.js`, `codes.js`, `views.js`, `i18n.js`, `html.js`, `security.js`, `config.js`, `qrcode.js`, `multipart.js`, `photos.js`, `assets.js` | The app: no framework, no build step (three front-end deps: QR encode, QR decode, cropper) |
+| `server.js`, `store.js`, `api.js`, `tokens.js`, `oidc.js`, `code.js`, `codes.js`, `time.js`, `views.js`, `i18n.js`, `html.js`, `security.js`, `config.js`, `qrcode.js`, `multipart.js`, `photos.js`, `assets.js` | The app: no framework, no build step (three front-end deps: QR encode, QR decode, cropper) |
 | `db/migrations/` | Schema migrations, applied at boot (`001_init` … `011_events`) |
 | `public/` | CSS, browser scripts (`app.js`, `scan.js`), `sw.js`, manifest, icons |
 | `package.json`, `package-lock.json` | Runtime deps: `qrcode-generator` (server-side sticker SVG) and `jsqr` (camera decoding, served at `/vendor/jsQR.js`) |

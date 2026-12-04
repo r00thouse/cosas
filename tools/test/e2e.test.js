@@ -1547,6 +1547,7 @@ test("event: an admin reserves, a member scans out/check/return, and the shelf i
 
   let detail = await admin(`/events/${id}`);
   assert.match(detail.text, /Feria del barrio/);
+  assert.match(detail.text, /Jun 1, 2026, 9:00 AM/, "event dates are shown in La Paz time");
   const added = await admin(`/events/${id}/items`, form({ _csrf: csrfOf(detail), code, qty: "2" }));
   assert.equal(added.status, 302);
   assert.match(added.headers.get("location"), /flash=event_item_added/);

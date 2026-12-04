@@ -510,6 +510,10 @@ Metadata is frozen once the event is active; items can still be added or removed
 The item fields are the live item, included as a convenience. `qty` on the hold is
 how many units the event took; `item_qty` is what is on the shelf now.
 
+All event timestamps are ISO 8601 UTC. A `starts_at`/`ends_at` value without an
+offset is interpreted as `America/La_Paz` wall time (UTC−4); include an offset to
+be explicit.
+
 | Verb | Path | Who | Does |
 | --- | --- | --- | --- |
 | `GET` | `/events` | any token or admin session | `?state=planned\|active\|closed\|cancelled\|all`, `q=`, `page`, `per_page`. Answers `{events, page, per_page, total, pages}` without `items`. |

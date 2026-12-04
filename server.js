@@ -25,6 +25,7 @@ import { sign, unsign, csrfFor, csrfValid, newSecret, clientIp, createLimiter } 
 import { OidcClient, pkcePair, roleDiagnostics, safeNext, OidcError } from "./oidc.js";
 import * as V from "./views.js";
 import { html } from "./html.js";
+import { dateInZone, localInput, parseDateTime } from "./time.js";
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const PUBLIC_DIR = join(HERE, "public");
@@ -606,14 +607,9 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     return event;
   }
 
-  const pad2 = (n) => String(n).padStart(2, "0");
-
-  /** ISO -> the value a datetime-local input expects, in the server's timezone. */
+  /** ISO -> the value a datetime-local input expects, in La Paz wall time. */
   function localDateTime(iso) {
-    if (!iso) return "";
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return "";
-    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    return localInput(iso);
   }
 
   function eventValues(event = null) {
@@ -638,8 +634,8 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     };
     const errors = {};
     if (!values.name) errors.name = "events.err.name_required";
-    const starts = Date.parse(values.starts_at);
-    const ends = Date.parse(values.ends_at);
+    const starts = parseDateTime(values.starts_at);
+    const ends = parseDateTime(values.ends_at);
     if (!Number.isFinite(starts) || !Number.isFinite(ends) || ends <= starts) errors.range = "events.err.range";
     return { values, errors };
   }
@@ -1246,7 +1242,7 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
       const cells = cols.map((k) => csvCell(k === "photos" ? (photoCount.get(r.id) || 0) : r[k]));
       lines.push(cells.join(","));
     }
-    const day = new Date().toISOString().slice(0, 10);
+    const day = dateInZone();
     send(req, res, 200, lines.join("\r\n") + "\r\n", {
       "content-type": "text/csv; charset=utf-8",
       "content-disposition": `attachment; filename="cosas-${day}.csv"`,

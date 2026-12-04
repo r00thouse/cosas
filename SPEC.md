@@ -710,8 +710,10 @@ prepared statements via `db.prepare(...).run/get/all`. `PRAGMA journal_mode=WAL`
 
 All timestamps are stored as `new Date().toISOString()` (UTC, ISO-8601, second
 precision). Rendering is server-side, so there is no browser locale: use
-`new Intl.DateTimeFormat(activeLang)` (the §9.1 language, `en` or `es`). Nothing is
-stored local.
+`new Intl.DateTimeFormat(activeLang, { timeZone: "America/La_Paz" })` (the §9.1
+language, `en` or `es`). La Paz is UTC−4 with no daylight saving. Web
+`datetime-local` values are interpreted as La Paz wall time; API timestamps are ISO
+8601 and are stored as UTC. Nothing is stored local.
 
 ---
 
@@ -1813,7 +1815,7 @@ event detail.
 
 **Validation.** `name` is required, ≤200; `place` ≤200; `notes` ≤4000;
 `starts_at`/`ends_at` are required; the web form sends `datetime-local` values
-parsed in the server's local timezone, the API sends ISO 8601, and both are stored
+parsed as `America/La_Paz` wall time, the API sends ISO 8601, and both are stored
 as ISO UTC; `ends_at` must be after `starts_at`. A bad range is a `422` with
 `event.err.range`; a missing name is a `422` with `event.err.name_required`.
 `state` in the list is one of `planned|active|closed|cancelled|all`; `q` is ≤100.
