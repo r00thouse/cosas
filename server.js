@@ -19,7 +19,8 @@ import { createApi } from "./api.js";
 import { normalize as normalizeCode, parse as parseCode, normalizeScan } from "./code.js";
 import { parseSheetQuery, sheetCodes, freshCode, stickerUrl } from "./codes.js";
 import { boundaryOf, parseMultipart, MultipartError } from "./multipart.js";
-import { MAX_PHOTO, MAX_PHOTOS, parseDataUrl, savePhoto, removePhoto, photoFile, sniff, collectGarbage, missingPhotos, filesOnDisk } from "./photos.js";
+import { MAX_PHOTO, MAX_PHOTOS, parseDataUrl, photoInfo, sniff } from "./photos.js";
+import { createStorage } from "./storage.js";
 import { makeT, pickLang, LANGS } from "./i18n.js";
 import { sign, unsign, csrfFor, csrfValid, newSecret, clientIp, createLimiter } from "./security.js";
 import { OidcClient, pkcePair, roleDiagnostics, safeNext, OidcError } from "./oidc.js";
@@ -83,8 +84,9 @@ export class HttpError extends Error {
   }
 }
 
-export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
+export function createApp(cfg, { db, oidc, storage: providedStorage, now = () => Date.now() }) {
   const store = createStore(db);
+  const storage = providedStorage || createStorage(cfg, log);
   const secure = cfg.publicOrigin.startsWith("https://");
   const rateLimit = createLimiter({ limit: 30, windowMs: 60_000, now });
 
@@ -332,8 +334,8 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     const photos = item ? store.photosOf(item.id) : [];
     const missingPhotoIds = new Set();
     if (session?.role === "admin" && photos.length) {
-      const disk = await filesOnDisk(cfg.photoDir);
-      for (const p of photos) if (!disk.has(p.name)) missingPhotoIds.add(p.id);
+      const present = await storage.list();
+      for (const p of photos) if (!present.has(p.name)) missingPhotoIds.add(p.id);
     }
     const leases = item ? store.openLeasesOf(item.id) : [];
     const leaseHistory = item ? store.leasesOf(item.id, 10) : [];
@@ -474,7 +476,7 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
   async function listPhotoState(rows) {
     const namesByItem = store.photoNamesByItem();
     const heads = store.photoHeads();
-    const disk = await filesOnDisk(cfg.photoDir);
+    const present = await storage.list();
     const warnings = new Map();
     const thumbs = new Map();
     for (const row of rows) {
@@ -482,11 +484,11 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
       if (!names.length) {
         warnings.set(row.id, { total: 0, missing: 0 });
       } else {
-        const missing = names.filter((n) => !disk.has(n)).length;
+        const missing = names.filter((n) => !present.has(n)).length;
         if (missing) warnings.set(row.id, { total: names.length, missing });
       }
       const head = heads.get(row.id);
-      if (head) thumbs.set(row.id, { id: head.id, missing: !disk.has(head.name) });
+      if (head) thumbs.set(row.id, { id: head.id, missing: !present.has(head.name) });
     }
     return { warnings, thumbs };
   }
@@ -964,7 +966,7 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
   /** Save each photo's bytes, then its row: a row must never point at a missing file. */
   async function savePhotos(item, photos, session) {
     for (const photo of photos) {
-      const name = await savePhoto(cfg.photoDir, item.id, photo.bytes, photo.ext);
+      const name = await storage.save(item.id, photo.bytes, photo.ext);
       store.addPhoto(item.id, item.code, name, session.sub);
     }
   }
@@ -975,7 +977,7 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     const home = `/r/${item.code.toLowerCase()}`;
     const row = store.removePhoto(item.id, Number(photoParam), item.code, session.sub);
     if (!row) throw new HttpError(404, "err.not_found");
-    await removePhoto(cfg.photoDir, row.name);
+    await storage.remove(row.name);
     log("info", "item.photo_remove", { code: item.code, actor: session.sub });
     redirect(res, `${home}?flash=photo_removed`);
   }
@@ -1018,13 +1020,13 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
     if (!photos.length) throw new HttpError(422, "err.bad_photo");
     if (photos.length > 1) throw new HttpError(422, "err.photo_replace_one");
     const replacement = photos[0];
-    const name = await savePhoto(cfg.photoDir, item.id, replacement.bytes, replacement.ext);
+    const name = await storage.save(item.id, replacement.bytes, replacement.ext);
     const old = store.replacePhoto(item.id, row.id, item.code, name, session.sub);
     if (!old) {
-      await removePhoto(cfg.photoDir, name);
+      await storage.remove(name);
       throw new HttpError(404, "err.not_found");
     }
-    await removePhoto(cfg.photoDir, old.name);
+    await storage.remove(old.name);
     log("info", "item.photo_replace", {
       code: item.code,
       photo: row.id,
@@ -1039,21 +1041,25 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
   async function handlePhoto(req, res, session, url, { code: codeParam, photo: photoParam }) {
     const { item } = boundOr410(codeParam);
     const row = store.photosOf(item.id).find((p) => p.id === Number(photoParam));
-    const f = row ? photoFile(cfg.photoDir, row.name) : null;
-    if (!f) {
+    const info = row ? photoInfo(row.name) : null;
+    if (!info) {
       if (row) log("warn", "photo.missing", { code: item.code, photo: row.id, name: row.name, reason: "bad_name" });
       throw new HttpError(404, "err.not_found");
     }
     let data;
     try {
-      data = await readFile(f.path);
+      data = await storage.read(row.name);
     } catch (err) {
       // The row survived but its bytes did not: say so, with the name, so a lost
-      // photo dir (wrong mount, permissions) is visible instead of a bare 404.
+      // photo dir or an unreachable bucket is visible instead of a bare 404.
       log("warn", "photo.missing", { code: item.code, photo: row.id, name: row.name, reason: err.code || "read_failed" });
       throw new HttpError(404, "err.not_found");
     }
-    send(req, res, 200, data, { "content-type": f.mime, "cache-control": "private, max-age=300" });
+    if (!data) {
+      log("warn", "photo.missing", { code: item.code, photo: row.id, name: row.name, reason: "not_found" });
+      throw new HttpError(404, "err.not_found");
+    }
+    send(req, res, 200, data.bytes, { "content-type": data.mime, "cache-control": "private, max-age=300" });
   }
 
   function postEdit(req, res, session, { code: codeParam, form }) {
@@ -1593,7 +1599,7 @@ export function createApp(cfg, { db, oidc, now = () => Date.now() }) {
 
   // SPEC.md §8.12. The JSON API is a sibling of the page routes: it is matched
   // before `dispatch`, so no CSRF token or HTML error page applies to it.
-  const api = createApi(cfg, { db, store, tokens, appTokens, log, sessionOf: (req) => sessions.read(req), readForm, now });
+  const api = createApi(cfg, { db, store, storage, tokens, appTokens, log, sessionOf: (req) => sessions.read(req), readForm, now });
 
   const server = createServer((req, res) => {
     const rid = randomUUID().slice(0, 8);
@@ -1733,25 +1739,29 @@ function openBootDb(cfg) {
 
 if (process.argv[1] && normalize(process.argv[1]) === normalize(fileURLToPath(import.meta.url))) {
   const cfg = loadConfig();
-  // Always name the resolved storage paths: a PHOTO_DIR outside the container's mount
+  // Always name the resolved storage backend: a PHOTO_DIR outside the container's mount
   // is invisible until the first recreation swallows the uploads, and this line is what
   // makes /app/photos versus /photos obvious in the log (SPEC.md §10.1).
-  log("info", "storage", { db: cfg.dbPath, photos: cfg.photoDir });
+  const storage = createStorage(cfg, log);
+  log("info", "storage", { db: cfg.dbPath, ...storage.describe });
   const db = openBootDb(cfg);
   const oidc = new OidcClient(cfg, log);
   await oidc.init();
-  const { server, store } = createApp(cfg, { db, oidc });
-  // Rows that point at no file mean the photo dir moved or lost bytes: report it.
+  const { server, store } = createApp(cfg, { db, oidc, storage });
+  // Rows that point at no object mean the photo store moved or lost bytes: report it.
   try {
     const names = store.photoNames();
-    const missing = await missingPhotos(cfg.photoDir, names);
+    const missing = await storage.missing(names);
     if (missing.length) {
-      const detail = { dir: cfg.photoDir, count: missing.length, sample: missing.slice(0, 5) };
-      // Every row missing = the directory is wrong or empty, not a few stray deletes.
+      const detail = { backend: storage.kind, count: missing.length, sample: missing.slice(0, 5) };
+      // Every row missing = the location is wrong or empty, not a few stray deletes.
       if (missing.length === names.length) {
         log("error", "photos.missing", {
           ...detail,
-          hint: "no row has a file: PHOTO_DIR is probably not the directory that is actually mounted (a relative PHOTO_DIR like ./photos resolves inside the container, not to /photos); fix PHOTO_DIR and restore the files before the bytes are gone",
+          hint:
+            storage.kind === "s3"
+              ? "no row has an object: check S3_ENDPOINT/S3_BUCKET/S3_PREFIX and run `npm run migrate-storage -- --to s3` if the photos are still on disk"
+              : "no row has a file: PHOTO_DIR is probably not the directory that is actually mounted (a relative PHOTO_DIR like ./photos resolves inside the container, not to /photos); fix PHOTO_DIR and restore the files before the bytes are gone",
         });
       } else {
         log("warn", "photos.missing", detail);
@@ -1760,9 +1770,9 @@ if (process.argv[1] && normalize(process.argv[1]) === normalize(fileURLToPath(im
   } catch (err) {
     log("warn", "photos.audit_failed", { error: String(err && err.message) });
   }
-  // Drop photo files no row points at (e.g. a crash between write and COMMIT, §8.8).
+  // Drop photo objects no row points at (e.g. a crash between write and COMMIT, §8.8).
   try {
-    const removed = await collectGarbage(cfg.photoDir, store.photoNames());
+    const removed = await storage.collectGarbage(store.photoNames());
     if (removed) log("info", "photos.collected", { removed });
   } catch (err) {
     log("warn", "photos.collect_failed", { error: String(err && err.message) });

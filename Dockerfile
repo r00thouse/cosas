@@ -11,6 +11,7 @@ COPY API.md openapi.json ./
 COPY db ./db
 COPY public ./public
 COPY tools/gen-codes.js ./tools/
+COPY tools/migrate-storage.js ./tools/
 # Files arrive 600 on some checkouts: hand them to the unprivileged user we run as.
 RUN mkdir -p /data /photos && chown -R node:node /app /data /photos
 USER node

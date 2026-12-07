@@ -414,11 +414,11 @@ CREATE TABLE items (
 );
 CREATE INDEX idx_items_live      ON items (deleted_at);
 
--- one row per photo (§8.8): the file name lives here, never in `items`
+-- one row per photo (§8.8): the object name lives here, never in `items`
 CREATE TABLE item_photos (
   id         INTEGER PRIMARY KEY,
   item_id    INTEGER NOT NULL REFERENCES items(id),
-  name       TEXT    NOT NULL UNIQUE,             -- file name in PHOTO_DIR
+  name       TEXT    NOT NULL UNIQUE,             -- file name / S3 key suffix
   position   INTEGER NOT NULL DEFAULT 0,          -- 1-based display order (§8.8)
   created_at TEXT    NOT NULL
 );
@@ -614,7 +614,7 @@ the order of the copied rows is the row id. `010_photo_position.js` adds the
 `position` column, backfills every item's existing rows from 1 in their old id order,
 and adds the `(item_id, position, id)` index, so an upgraded database opens with the
 same photo order and supports reordering (§8.8). The bytes are never in the DB — only
-file names are.
+object names are, and the same rows work for the disk and S3 backends.
 
 `db/migrations/002_*.js` and up as needed. `db/migrations/index.js` imports each
 module and exports `[{ version: 1, up }, …]` sorted by version (no directory
@@ -1170,14 +1170,18 @@ Photos are optional decoration on an item; the row is still the source of truth.
 item may carry up to **8** of them (`MAX_PHOTOS` in `photos.js`); the limit exists
 so the panel stays a grid and the export stays small, not for storage reasons.
 
-- **Storage.** Bytes are files on disk in `PHOTO_DIR` (default
+- **Storage.** Bytes live either on disk in `PHOTO_DIR` (default
   `dirname(DB_PATH)/photos`; `compose.yaml` overrides it to `/photos`, its own bind
-  mount), named `<item_id>-<12 hex>.<ext>` with mode `0600`. The `item_photos` table
-  stores only the file name (`name TEXT NOT NULL UNIQUE`) and `position`, a 1-based
-  display order within the item; every read is `ORDER BY position, id`, so the first
-  row is the **main photo**. A new photo gets `MAX(position) + 1`, and a reorder
-  rewrites the whole item's positions contiguously from 1. No image library, no
-  thumbnails, no EXIF stripping — the server only sniffs magic bytes.
+  mount) or in an S3-compatible bucket when `S3_BUCKET` is set (§10.1). Both backends
+  name objects `<item_id>-<12 hex>.<ext>`; disk files use mode `0600`, S3 objects use
+  `S3_PREFIX` (default `photos/`). The bucket is private: the app still streams the
+  bytes through `GET /photo/:code/:photo`, so no object URL or bucket policy is
+  exposed. The `item_photos` table stores only the name (`name TEXT NOT NULL UNIQUE`)
+  and `position`, a 1-based display order within the item; every read is
+  `ORDER BY position, id`, so the first row is the **main photo**. A new photo gets
+  `MAX(position) + 1`, and a reorder rewrites the whole item's positions contiguously
+  from 1. No image library, no thumbnails, no EXIF stripping — the server only sniffs
+  magic bytes.
 - **Accepted input.** `image/jpeg`, `image/png`, `image/webp`, detected from the
   bytes (never from the filename or the `Content-Type`), up to **8 MB** each.
   Anything else → 422 `err.bad_photo`; over the size cap → 413 `err.photo_too_big`;
@@ -1216,17 +1220,18 @@ so the panel stays a grid and the export stays small, not for storage reasons.
   `has-photos` from the staged `photo_data` fields, so with an empty queue only the
   pickers show — nothing to send, nothing to press. Without JS the `js` class never
   lands and the plain file input posts as before.
-- **A row without its file is loud.** The row is the source of truth, so a missing
+- **A row without its bytes is loud.** The row is the source of truth, so a missing
   file is still a 404 (§8.8 `GET /photo`), but it is no longer silent: serving it
-  logs `photo.missing` with the item code, photo id, file name and the errno
-  (`ENOENT` for a lost volume or wrong `PHOTO_DIR`, `EACCES` for ownership), and
-  boot counts the rows whose file is absent — `photos.missing` with `dir`, `count`
-  and a `sample` of names (`missingPhotos()` in `photos.js`) — right before the
-  GC that drops files no row points at. A photo directory that mounts empty under a
-  healthy database shows up in the log on the next start instead of as a bare 404 —
-  and when **every** row is missing, that line is logged at `error` with a hint that
-  `PHOTO_DIR` is not the mounted directory, because a wrong path (not scattered
-  deletes) is what empties a directory wholesale.
+  logs `photo.missing` with the item code, photo id, name and the errno
+  (`ENOENT` for a lost volume or wrong `PHOTO_DIR`, `EACCES` for ownership, an S3
+  status or `not_found` for a deleted object), and boot counts the rows whose bytes
+  are absent — `photos.missing` with `backend`, `count` and a `sample` of names
+  (`storage.missing()` in `storage.js`) — right before the GC that drops objects no
+  row points at. A photo store that mounts empty under a healthy database shows up
+  in the log on the next start instead of as a bare 404 — and when **every** row is
+  missing, that line is logged at `error` with a hint naming the backend: a wrong
+  `PHOTO_DIR` (not scattered deletes) empties a directory wholesale, and on S3 the
+  hint points at `S3_ENDPOINT`/`S3_BUCKET`/`S3_PREFIX` and the migration tool.
 - **Recovery is in place.** Because the row is the source of truth, a missing file
   can be fixed without losing the photo's slot: the item panel marks each affected
   tile with a placeholder and a one-photo `[Replace photo]` form
@@ -1246,14 +1251,20 @@ so the panel stays a grid and the export stays small, not for storage reasons.
   rewrites every position on that item inside one transaction, bumps `updated_at`,
   and audits `photo_move` (photo name, old → new position). The list's main-photo
   option (§8.4) reads the same first row, so a reorder changes both views at once.
-- **Paths are absolute.** `loadConfig()` resolves `DB_PATH` and `PHOTO_DIR`, and boot
-  logs them as `storage` (`{db, photos}`) before anything else, so the log names the
-  real directories instead of a value that only means something relative to the
+- **Paths are absolute, and the backend is named.** `loadConfig()` resolves
+  `DB_PATH` and `PHOTO_DIR`, and boot logs them as `storage` (`{db, backend, dir}` or
+  `{db, backend, endpoint, bucket, prefix}`) before anything else, so the log names
+  the real locations instead of a value that only means something relative to the
   working directory. This is the failure the resolution exists to expose: a relative
   `PHOTO_DIR=./photos` in the container means `/app/photos`, not the `/photos` bind
   mount. Uploads succeed, the files live in the writable layer, and the next
   recreation takes them while the rows survive. `.env.example` and `compose.yaml`
   spell out that both values are *container* paths that must stay under their mount.
+- **Moving between disk and S3.** `npm run migrate-storage -- --to s3` (or `--to
+  disk`) copies every name referenced by `item_photos` between the two backends.
+  `--verify` reads each target object back, `--delete-source` removes the source
+  only after every copy verified, and `--dry-run` reports without writing. Stop the
+  app first: it keeps writing to whichever backend the environment selects.
 - **Where it shows.** The register form (§8.2) accepts several photos as part of
   creating the item, which is what the phone "Add" flow needs: scan the sticker, take
   the label photo, take the front photo, save — one form, one round trip. The item
@@ -1290,10 +1301,10 @@ so the panel stays a grid and the export stays small, not for storage reasons.
   write. Anonymous visitors never get a photo URL, so a photographed serial number
   cannot leak through the public view. Images are sent with
   `cache-control: private, max-age=300` so the browser may keep them, the CDN may not.
-- **Deleting an item** keeps its files (the row survives as deleted, so a restore
+- **Deleting an item** keeps its bytes (the row survives as deleted, so a restore
   brings the photos back). The CSV export carries a `photos` column with the count,
-  and `collectGarbage()` on boot removes any file in `PHOTO_DIR` that no
-  `item_photos` row points at.
+  and `storage.collectGarbage()` on boot removes any object under `PHOTO_DIR` or
+  `S3_PREFIX` that no `item_photos` row points at.
 ### 8.9 Add an item from the phone (`/add`)
 
 The intended workflow is: print 100+ stickers up front (§8.7), stick them on the
@@ -2184,7 +2195,15 @@ An unknown path under `/api/v1` is a JSON `404` with the error envelope of
 | `PORT` | `8080` | |
 | `PUBLIC_ORIGIN` | `https://cosas.hacklab.example` | no trailing slash. Drives QR URLs, redirect URI, cookie `Secure`. |
 | `DB_PATH` | `/data/cosas.db` | inside the container |
-| `PHOTO_DIR` | *(optional)* | where §8.8 image files live; defaults to `dirname(DB_PATH)/photos`. `compose.yaml` sets `/photos` and bind-mounts `${PHOTO_HOST_DIR:-./photos}` there, so the database and the images can be backed up on separate schedules. A **container** path: relative values resolve against the working directory (`./photos` = `/app/photos`, outside the mount), and both resolved paths are logged at boot |
+| `PHOTO_DIR` | *(optional)* | where §8.8 image files live when S3 is not configured; defaults to `dirname(DB_PATH)/photos`. `compose.yaml` sets `/photos` and bind-mounts `${PHOTO_HOST_DIR:-./photos}` there, so the database and the images can be backed up on separate schedules. A **container** path: relative values resolve against the working directory (`./photos` = `/app/photos`, outside the mount), and both resolved paths are logged at boot |
+| `S3_BUCKET` | *(optional)* | set it to store §8.8 photos in an S3-compatible bucket instead of `PHOTO_DIR`. The bucket stays private; the app streams the bytes. Unset = disk backend |
+| `S3_ENDPOINT` | *(optional)* | absolute `http(s)` URL of a self-hosted S3 (MinIO, Garage, Ceph RGW), e.g. `https://s3.example.org`. Defaults to AWS `https://s3.<region>.amazonaws.com`. An endpoint also flips the default of `S3_FORCE_PATH_STYLE` to `1` |
+| `S3_REGION` | *(optional)* | signing region, default `us-east-1`; must match the bucket's region on AWS |
+| `S3_ACCESS_KEY_ID` | *(required with `S3_BUCKET`)* | access key |
+| `S3_SECRET_ACCESS_KEY` | *(required with `S3_BUCKET`)* | secret key |
+| `S3_SESSION_TOKEN` | *(optional)* | temporary-credential token; sent as `x-amz-security-token` |
+| `S3_PREFIX` | *(optional)* | object key prefix, default `photos/`; leading slashes are dropped and a trailing slash is added. GC only looks under this prefix |
+| `S3_FORCE_PATH_STYLE` | *(optional)* | `1` = `endpoint/bucket/key`, `0` = `bucket.endpoint/key`. Default `1` when `S3_ENDPOINT` is set, else `0` |
 | `SESSION_SECRET` | `<openssl rand -base64 48>` | |
 | `CODE_SECRET` | `<openssl rand -base64 48>` | **must never change** or all printed stickers die (codes are HMAC'd with it) |
 | `OIDC_DISCOVERY_URL` | `https://idm.hacklab.example/oauth2/openid/cosas/.well-known/openid-configuration` | exact per-client URL |
@@ -2201,6 +2220,12 @@ An unknown path under `/api/v1` is a JSON `404` with the error envelope of
 | `API_CORS_ORIGINS` | *(optional)* | comma-separated origins (or `*`) allowed to call `/api/v1` from a browser. Unset = no CORS headers, same-origin only (§8.12). |
 | `LOG_LEVEL` | `info` | `debug` in dev |
 | `SKIP_DISCOVERY_CHECK` | *(unset)* | optional. `1` skips the boot-time discovery fetch (tests only) |
+
+Switching an existing install to S3: set the `S3_*` values, stop the app, run
+`npm run migrate-storage -- --to s3 --verify --delete-source` (or inside the image,
+`docker compose run --rm app node tools/migrate-storage.js --to s3 --verify`), then
+start it. `--to disk` moves back the other way. The tool copies only names referenced
+by `item_photos` and never deletes a source object until every copy verified.
 
 The app must **refuse to start** (exit 1 with a clear message) if `CODE_SECRET` or
 `SESSION_SECRET` is shorter than 32 bytes, if the directory of `DB_PATH` is unwritable, or

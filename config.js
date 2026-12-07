@@ -2,6 +2,44 @@
 // the containers get their values from Compose; local runs get them from the shell.
 import { dirname, join, resolve } from "node:path";
 
+// Optional S3 photo storage (§8.8). Presence of S3_BUCKET switches the backend;
+// PHOTO_DIR is then only used by the migration tool and as the disk fallback.
+function loadS3(env) {
+  const bucket = (env.S3_BUCKET || "").trim();
+  if (!bucket) return null;
+  const endpoint = (env.S3_ENDPOINT || "").trim().replace(/\/+$/, "");
+  const accessKeyId = (env.S3_ACCESS_KEY_ID || "").trim();
+  const secretAccessKey = (env.S3_SECRET_ACCESS_KEY || "").trim();
+  if (!accessKeyId || !secretAccessKey) {
+    throw new Error("S3_BUCKET is set but S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY are missing");
+  }
+  if (endpoint) {
+    let url;
+    try {
+      url = new URL(endpoint);
+    } catch {
+      throw new Error("S3_ENDPOINT must be an absolute http(s) URL");
+    }
+    if (!/^https?:$/.test(url.protocol)) throw new Error("S3_ENDPOINT must be an absolute http(s) URL");
+  }
+  const region = (env.S3_REGION || "us-east-1").trim() || "us-east-1";
+  let prefix = (env.S3_PREFIX || "photos/").trim().replace(/^\/+/, "");
+  if (prefix && !prefix.endsWith("/")) prefix += "/";
+  // Self-hosted S3 (MinIO, Garage, Ceph) is path-style; AWS is virtual-hosted.
+  const pathDefault = endpoint ? "1" : "0";
+  const forcePathStyle = (env.S3_FORCE_PATH_STYLE === undefined ? pathDefault : env.S3_FORCE_PATH_STYLE) === "1";
+  return {
+    endpoint: endpoint || `https://s3.${region}.amazonaws.com`,
+    region,
+    bucket,
+    accessKeyId,
+    secretAccessKey,
+    sessionToken: (env.S3_SESSION_TOKEN || "").trim(),
+    prefix,
+    forcePathStyle,
+  };
+}
+
 export function loadConfig(env = process.env) {
   const num = (key, dflt) => {
     const v = env[key] === undefined || env[key] === "" ? dflt : Number(env[key]);
@@ -22,6 +60,8 @@ export function loadConfig(env = process.env) {
     dbPath: resolve(env.DB_PATH || "data/cosas.db"),
     // Item photos live next to the database by default (§8.8); PHOTO_DIR overrides.
     photoDir: resolve(env.PHOTO_DIR || join(dirname(env.DB_PATH || "data/cosas.db"), "photos")),
+    // Set only when S3_BUCKET is present; storage.js picks the backend from this.
+    s3: loadS3(env),
     sessionSecret: env.SESSION_SECRET || "dev-session-secret-that-is-long-enough-000000",
     codeSecret: env.CODE_SECRET || "dev-code-secret-that-is-long-enough-0000000",
     oidcDiscoveryUrl:

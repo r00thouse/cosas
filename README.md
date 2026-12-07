@@ -14,9 +14,10 @@ Barebones inventory for a hacklab / hackerspace.
   it is first scanned and registered.
 - Add from a phone: `/add` opens the camera, scans a printed sticker, and drops you on
   the register form. Typing the code is always available.
-- Up to 8 photos per item (files next to the database, only names in the DB), with an
-  optional crop step after picking one, drag-free reordering (the first is the main
-  photo), and an optional main-photo thumbnail in the list.
+- Up to 8 photos per item (files next to the database or in an S3-compatible bucket,
+  only names in the DB), with an optional crop step after picking one, drag-free
+  reordering (the first is the main photo), and an optional main-photo thumbnail in
+  the list.
 - Responsive from a 390 px phone up, installable as a PWA, works offline for the shell.
 - Two languages: en, es.
 - Dates are stored as UTC and shown in `America/La_Paz` (UTC−4); event
@@ -65,12 +66,13 @@ How to test it, layer by layer, is in [`TESTING.md`](TESTING.md).
 | [`dev.sh`](dev.sh) | Powers on / off / resets / smoke-tests the local platform (plain node, no build) |
 | [`compose.yaml`](compose.yaml) | Production-shaped: app only, published on all interfaces (firewall it), `${DB_DIR}`/`${PHOTO_HOST_DIR}` bind mounts, knobs from `.env` |
 | [`.env.example`](.env.example) | Operator configuration reference |
-| `server.js`, `store.js`, `api.js`, `tokens.js`, `oidc.js`, `code.js`, `codes.js`, `time.js`, `views.js`, `i18n.js`, `html.js`, `security.js`, `config.js`, `qrcode.js`, `multipart.js`, `photos.js`, `assets.js` | The app: no framework, no build step (three front-end deps: QR encode, QR decode, cropper) |
+| `server.js`, `store.js`, `api.js`, `tokens.js`, `oidc.js`, `code.js`, `codes.js`, `time.js`, `views.js`, `i18n.js`, `html.js`, `security.js`, `config.js`, `qrcode.js`, `multipart.js`, `photos.js`, `storage.js`, `s3.js`, `assets.js` | The app: no framework, no build step (three front-end deps: QR encode, QR decode, cropper). `storage.js` switches between `PHOTO_DIR` and S3; `s3.js` is a zero-dependency SigV4 client |
 | `db/migrations/` | Schema migrations, applied at boot (`001_init` … `011_events`) |
 | `public/` | CSS, browser scripts (`app.js`, `scan.js`), `sw.js`, manifest, icons |
 | `package.json`, `package-lock.json` | Runtime deps: `qrcode-generator` (server-side sticker SVG) and `jsqr` (camera decoding, served at `/vendor/jsQR.js`) |
 | `tools/mock-idp/` | Dev-only stand-in for Kanidm (PKCE + ES256, same shape) |
 | `tools/gen-codes.js`, `tools/gen-icons.js` | Sticker codes and PWA icons from the CLI (both zero-dep) |
+| `tools/migrate-storage.js` | Move item photos between disk and S3 (`npm run migrate-storage -- --to s3`) |
 | `tools/test/` | Unit (`code`, `upload`, `qr`, `tokens`, `leases`, `events`, `audit`) and end-to-end tests (`npm test`, `npm run test:e2e`) |
 
 ## Production
@@ -85,13 +87,21 @@ it to the proxy host and keep `TRUST_PROXY=1` only when a proxy really sets
 
 `.env` is authoritative: `PORT`, `DB_PATH`, `PHOTO_DIR`, `TRUST_PROXY`, `DB_DIR` and
 `PHOTO_HOST_DIR` are interpolated by `compose.yaml` (`${NAME:-default}`), so editing the
-file is enough — no compose edits, no `-e` flags.
+file is enough — no compose edits, no `-e` flags. `S3_*` values are read by the app
+from the same file (`env_file`), so they need no compose interpolation either.
+
+Photos can stay on disk (`PHOTO_DIR`, the default) or go to any S3-compatible bucket
+by setting `S3_BUCKET` plus `S3_ENDPOINT`/keys. The bucket is private; the app still
+serves `/photo/...` itself. To move an existing install, stop the app and run
+`npm run migrate-storage -- --to s3 --verify --delete-source`; `--to disk` moves the
+other way, and `--dry-run` only reports. See `.env.example` for the variables.
 
 All state lives inside this directory, in the two bind mounts `./data` (database) and
-`./photos` (item images), plus `.env`. Nothing is written elsewhere — no named Docker
-volumes, no home directories — so `tar` of the checkout (minus `node_modules/`) is a
-complete backup, and restoring it is "copy it back, `docker compose up -d --build`".
-Both directories must be writable by uid 1000 (the image's `node` user):
-`mkdir -p data photos && sudo chown 1000:1000 data photos`. Skip that and the app exits
-with `db.open_failed` plus that exact hint in `docker compose logs`. Hot copy of just the
-database: `sqlite3 data/cosas.db ".backup 'data/backup-$(date +%F).db'"`.
+`./photos` (item images), plus `.env` — unless photos live in S3, in which case the
+bucket is the second copy and `./photos` may be empty. Nothing is written elsewhere —
+no named Docker volumes, no home directories — so `tar` of the checkout (minus
+`node_modules/`) is a complete backup, and restoring it is "copy it back, `docker
+compose up -d --build`". Both directories must be writable by uid 1000 (the image's
+`node` user): `mkdir -p data photos && sudo chown 1000:1000 data photos`. Skip that and
+the app exits with `db.open_failed` plus that exact hint in `docker compose logs`. Hot
+copy of just the database: `sqlite3 data/cosas.db ".backup 'data/backup-$(date +%F).db'"`.

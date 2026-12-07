@@ -11,7 +11,8 @@
 import { parse as parseCode, pretty as prettyCode } from "./code.js";
 import { freshCode, MAX_SHEET } from "./codes.js";
 import { STATUSES, QTY_MODES, Conflict } from "./store.js";
-import { MAX_PHOTO, MAX_PHOTOS, sniff, savePhoto, removePhoto, photoFile, parseDataUrl } from "./photos.js";
+import { MAX_PHOTO, MAX_PHOTOS, sniff, photoInfo, parseDataUrl } from "./photos.js";
+import { createStorage } from "./storage.js";
 import { bearerOf, SCOPES, TOKEN_LABEL } from "./tokens.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -51,9 +52,10 @@ const fail = (status, code, message, fields) => new ApiError(status, code, messa
 
 /**
  * @param {object} cfg
- * @param {object} deps { db, store, tokens, appTokens, log, sessionOf, readForm, now }
+ * @param {object} deps { db, store, storage, tokens, appTokens, log, sessionOf, readForm, now }
  */
-export function createApi(cfg, { db, store, tokens, appTokens = null, log, sessionOf, readForm, now = () => Date.now() }) {
+export function createApi(cfg, { db, store, storage: providedStorage, tokens, appTokens = null, log, sessionOf, readForm, now = () => Date.now() }) {
+  const storage = providedStorage || createStorage(cfg, log);
   const limit = createLimiter({ limit: 240, windowMs: 60_000, now });
   const corsOrigins = cfg.apiCorsOrigins || [];
 
@@ -1119,7 +1121,7 @@ export function createApi(cfg, { db, store, tokens, appTokens = null, log, sessi
         if (bytes.length > MAX_PHOTO) throw fail(413, "too_large", "A photo is larger than 8 MB.", { photo: "max 8 MB" });
         const kind = sniff(bytes);
         if (!kind) throw fail(422, "validation", "That is not a JPEG, PNG or WebP image.", { photo: "invalid" });
-        const name = await savePhoto(cfg.photoDir, item.id, bytes, kind.ext);
+        const name = await storage.save(item.id, bytes, kind.ext);
         const photos = store.addPhoto(item.id, item.code, name, principal.sub);
         saved.push(photoJson(item, photos[photos.length - 1]));
       }
@@ -1129,23 +1131,27 @@ export function createApi(cfg, { db, store, tokens, appTokens = null, log, sessi
     // BYTES
     if (len === 4 && m === "GET") {
       const row = store.photosOf(item.id).find((p) => p.id === Number(seg[3]));
-      const f = row ? photoFile(cfg.photoDir, row.name) : null;
-      if (!f) throw fail(404, "not_found", "No such photo.");
+      const info = row ? photoInfo(row.name) : null;
+      if (!info) throw fail(404, "not_found", "No such photo.");
       let data;
       try {
-        data = await readFile(f.path);
+        data = await storage.read(row.name);
       } catch {
         log("warn", "photo.missing", { code: item.code, photo: row.id, name: row.name, reason: "api_read_failed" });
         throw fail(404, "not_found", "No such photo.");
       }
-      return send(res, 200, data, { "content-type": f.mime, "cache-control": "private, max-age=300" });
+      if (!data) {
+        log("warn", "photo.missing", { code: item.code, photo: row.id, name: row.name, reason: "api_not_found" });
+        throw fail(404, "not_found", "No such photo.");
+      }
+      return send(res, 200, data.bytes, { "content-type": data.mime, "cache-control": "private, max-age=300" });
     }
     // DELETE
     if (len === 4 && m === "DELETE") {
       requireWrite(principal);
       const row = store.removePhoto(item.id, Number(seg[3]), item.code, principal.sub);
       if (!row) throw fail(404, "not_found", "No such photo.");
-      await removePhoto(cfg.photoDir, row.name);
+      await storage.remove(row.name);
       log("info", "item.photo_remove", { code: item.code, actor: principal.sub, via: "api" });
       return send(res, 200, { deleted: true, id: row.id });
     }

@@ -1,6 +1,7 @@
-// Item photos (SPEC.md §8.8). Bytes live on disk next to the database, one file per
-// photo, and the `item_photos` table stores only the file name. No image library: the phone
-// downscales before upload and the server only checks the magic bytes.
+// Item photos (SPEC.md §8.8). Bytes live on disk next to the database (or in S3 via
+// storage.js), one object per photo, and the `item_photos` table stores only the name.
+// No image library: the phone downscales before upload and the server only checks the
+// magic bytes.
 import { access, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -45,10 +46,15 @@ export function parseDataUrl(text) {
   return bytes.length ? bytes : null;
 }
 
+/** The name a new photo gets: item id, random tag, extension. Shared by every backend. */
+export function photoName(itemId, ext) {
+  return `${Number(itemId)}-${randomBytes(6).toString("hex")}.${ext}`;
+}
+
 /** Store `bytes` for `itemId`; returns the file name to keep in `item_photos.name`. */
 export async function savePhoto(dir, itemId, bytes, ext) {
   await mkdir(dir, { recursive: true });
-  const name = `${Number(itemId)}-${randomBytes(6).toString("hex")}.${ext}`;
+  const name = photoName(itemId, ext);
   await writeFile(join(dir, name), bytes, { mode: 0o600 });
   return name;
 }
@@ -65,10 +71,16 @@ export async function removePhoto(dir, name) {
 
 const NAME_RE = /^(\d+)-[0-9a-f]{12}\.(jpg|png|webp)$/;
 
+/** `{ name, mime }` for a name we wrote, or null. The one gate before any backend read. */
+export function photoInfo(name) {
+  const m = NAME_RE.exec(String(name || ""));
+  return m ? { name: m[0], mime: KIND_BY_EXT[m[2]].mime } : null;
+}
+
 /** Absolute path for a stored name, or null when the name is not one we wrote. */
 export function photoFile(dir, name) {
-  const m = NAME_RE.exec(String(name || ""));
-  return m ? { path: join(dir, m[0]), mime: KIND_BY_EXT[m[2]].mime } : null;
+  const info = photoInfo(name);
+  return info ? { path: join(dir, info.name), mime: info.mime } : null;
 }
 
 /** Rows whose file is not on disk: the photo dir moved, or its bytes were lost. */

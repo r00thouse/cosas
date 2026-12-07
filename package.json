@@ -12,7 +12,8 @@
     "mock-idp": "node tools/mock-idp/server.js",
     "gen-codes": "node tools/gen-codes.js",
     "gen-icons": "node tools/gen-icons.js",
-    "test": "node --test tools/test/config.test.js tools/test/code.test.js tools/test/time.test.js tools/test/upload.test.js tools/test/qr.test.js tools/test/oidc.test.js tools/test/app-tokens.test.js tools/test/assets.test.js tools/test/migrate.test.js tools/test/tokens.test.js tools/test/leases.test.js tools/test/events.test.js tools/test/audit.test.js tools/test/photos.test.js tools/test/members.test.js tools/test/views.test.js tools/test/browser.test.js tools/test/unsaved.test.js",
+    "migrate-storage": "node tools/migrate-storage.js",
+    "test": "node --test tools/test/config.test.js tools/test/code.test.js tools/test/time.test.js tools/test/upload.test.js tools/test/qr.test.js tools/test/oidc.test.js tools/test/app-tokens.test.js tools/test/assets.test.js tools/test/migrate.test.js tools/test/tokens.test.js tools/test/leases.test.js tools/test/events.test.js tools/test/audit.test.js tools/test/photos.test.js tools/test/members.test.js tools/test/views.test.js tools/test/browser.test.js tools/test/unsaved.test.js tools/test/storage.test.js",
     "test:e2e": "node --test tools/test/e2e.test.js"
   },
   "dependencies": {
