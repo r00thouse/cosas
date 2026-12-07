@@ -62,7 +62,10 @@ export function createApi(cfg, { db, store, storage: providedStorage, tokens, ap
   // ------------------------------------------------------------ serialisation
 
   const stickerUrl = (code) => `${cfg.publicOrigin}/r/${String(code).toLowerCase()}`;
-  const photoUrl = (item, id) => `${cfg.publicOrigin}${API_PREFIX}/items/${item.code.toLowerCase()}/photos/${id}`;
+  const appPhotoUrl = (item, id) => `${cfg.publicOrigin}${API_PREFIX}/items/${item.code.toLowerCase()}/photos/${id}`;
+  // With S3_PUBLIC_URL, photos live behind the bucket's public endpoint; otherwise
+  // the API streams them itself.
+  const photoUrl = (item, photo) => storage.url(photo.name) || appPhotoUrl(item, photo.id);
 
   /**
    * §8.3/§5.4: the fields behind the sticker code and nothing else. A code is a
@@ -106,7 +109,7 @@ export function createApi(cfg, { db, store, storage: providedStorage, tokens, ap
       qty: row.qty,
       notes: row.notes,
       photo_count: photos.length,
-      main_photo_url: head ? photoUrl(row, head.id) : null,
+      main_photo_url: head ? photoUrl(row, head) : null,
       photos: photos.map((p) => photoJson(row, p)),
       deleted: Boolean(row.deleted_at),
       deleted_at: row.deleted_at || null,
@@ -159,7 +162,7 @@ export function createApi(cfg, { db, store, storage: providedStorage, tokens, ap
   function photoJson(item, photo) {
     return {
       id: photo.id,
-      url: photoUrl(item, photo.id),
+      url: photoUrl(item, photo),
       created_at: photo.created_at,
     };
   }

@@ -416,11 +416,11 @@
             "type": "string",
             "format": "uri",
             "nullable": true,
-            "description": "API URL of the first photo in display order, or null when the item has none."
+            "description": "URL of the first photo in display order, or null when the item has none. Normally an API URL that needs the same token as the photo bytes; when the server sets S3_PUBLIC_URL, it is the direct public object URL and needs no token."
           },
           "photos": {
             "type": "array",
-            "description": "Every photo in display order, main photo first. Present on authenticated item responses; each url needs the same token as the photo bytes.",
+            "description": "Every photo in display order, main photo first. Present on authenticated item responses; each url normally needs the same token as the photo bytes, but is a direct public URL when S3_PUBLIC_URL is set.",
             "items": {
               "$ref": "#/components/schemas/Photo"
             }
@@ -652,7 +652,8 @@
           },
           "url": {
             "type": "string",
-            "format": "uri"
+            "format": "uri",
+            "description": "Photo bytes URL. Normally an authenticated API URL; a direct public object URL when S3_PUBLIC_URL is set."
           },
           "created_at": {
             "type": "string",

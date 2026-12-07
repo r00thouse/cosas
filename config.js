@@ -6,7 +6,11 @@ import { dirname, join, resolve } from "node:path";
 // PHOTO_DIR is then only used by the migration tool and as the disk fallback.
 function loadS3(env) {
   const bucket = (env.S3_BUCKET || "").trim();
-  if (!bucket) return null;
+  const publicUrl = (env.S3_PUBLIC_URL || "").trim().replace(/\/+$/, "");
+  if (!bucket) {
+    if (publicUrl) throw new Error("S3_PUBLIC_URL is set but S3_BUCKET is not");
+    return null;
+  }
   const endpoint = (env.S3_ENDPOINT || "").trim().replace(/\/+$/, "");
   const accessKeyId = (env.S3_ACCESS_KEY_ID || "").trim();
   const secretAccessKey = (env.S3_SECRET_ACCESS_KEY || "").trim();
@@ -21,6 +25,15 @@ function loadS3(env) {
       throw new Error("S3_ENDPOINT must be an absolute http(s) URL");
     }
     if (!/^https?:$/.test(url.protocol)) throw new Error("S3_ENDPOINT must be an absolute http(s) URL");
+  }
+  if (publicUrl) {
+    let url;
+    try {
+      url = new URL(publicUrl);
+    } catch {
+      throw new Error("S3_PUBLIC_URL must be an absolute http(s) URL");
+    }
+    if (!/^https?:$/.test(url.protocol)) throw new Error("S3_PUBLIC_URL must be an absolute http(s) URL");
   }
   const region = (env.S3_REGION || "us-east-1").trim() || "us-east-1";
   let prefix = (env.S3_PREFIX || "photos/").trim().replace(/^\/+/, "");
@@ -37,6 +50,9 @@ function loadS3(env) {
     sessionToken: (env.S3_SESSION_TOKEN || "").trim(),
     prefix,
     forcePathStyle,
+    // Optional base URL that serves the bucket publicly (Garage's web endpoint,
+    // or any bucket website/CDN). Empty means the app keeps streaming /photo.
+    publicUrl,
   };
 }
 

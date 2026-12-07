@@ -6,7 +6,7 @@ import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 
 import { photoName, photoInfo, photoFile, savePhoto, removePhoto, missingPhotos, filesOnDisk, collectGarbage } from "./photos.js";
-import { createS3Client } from "./s3.js";
+import { createS3Client, encodeKey } from "./s3.js";
 
 const md5 = (bytes) => createHash("md5").update(bytes).digest("hex");
 
@@ -31,6 +31,9 @@ export function createDiskStorage(dir) {
   return {
     kind: "disk",
     describe: { backend: "disk", dir },
+    url() {
+      return null;
+    },
     async save(itemId, bytes, ext) {
       return savePhoto(dir, itemId, bytes, ext);
     },
@@ -69,9 +72,11 @@ export function createDiskStorage(dir) {
 }
 
 /**
- * S3-backed photos. The bucket is private and the app is still the only reader:
- * `GET /photo/:code/:photo` streams the bytes, so permissions and cache headers
- * do not change when the backend does. Object key = `S3_PREFIX` + photo name.
+ * S3-backed photos. The bucket is private by default and the app is the reader:
+ * `GET /photo/:code/:photo` streams the bytes, so permissions and cache headers do
+ * not change when the backend does. Setting `S3_PUBLIC_URL` (Garage's web endpoint,
+ * a bucket website, a CDN) makes `url(name)` return a direct public URL instead.
+ * Object key = `S3_PREFIX` + photo name.
  */
 export function createS3Storage(s3cfg, log = () => {}) {
   const client = createS3Client(s3cfg);
@@ -111,6 +116,11 @@ export function createS3Storage(s3cfg, log = () => {}) {
       bucket: s3cfg.bucket,
       prefix: s3cfg.prefix,
       path_style: s3cfg.forcePathStyle,
+      public_url: s3cfg.publicUrl || null,
+    },
+    url(name) {
+      if (!s3cfg.publicUrl || !photoInfo(name)) return null;
+      return `${s3cfg.publicUrl}/${encodeKey(keyOf(name))}`;
     },
     async save(itemId, bytes, ext) {
       const name = photoName(itemId, ext);

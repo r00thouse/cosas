@@ -90,6 +90,7 @@ const s3cfg = (url) => ({
   sessionToken: "",
   prefix: "photos/",
   forcePathStyle: true,
+  publicUrl: "",
 });
 
 test("SigV4 helpers follow the spec's escaping and date formats", () => {
@@ -183,6 +184,20 @@ test("S3 storage saves, reads, lists, reports missing and collects garbage", asy
   } finally {
     await fake.close();
   }
+});
+
+test("S3 public URLs point at the configured base and keep the prefix", () => {
+  const name = "12-abcdef012345.jpg";
+  const privateStorage = createS3Storage(s3cfg("https://s3.example.org"));
+  assert.equal(privateStorage.url(name), null);
+
+  const publicStorage = createS3Storage({
+    ...s3cfg("https://s3.example.org"),
+    publicUrl: "https://cdn.example.org",
+  });
+  assert.equal(publicStorage.url(name), "https://cdn.example.org/photos/12-abcdef012345.jpg");
+  assert.equal(publicStorage.url("not-a-photo.jpg"), null);
+  assert.equal(createDiskStorage("/tmp").url(name), null);
 });
 
 test("disk storage keeps the original file layout", async () => {

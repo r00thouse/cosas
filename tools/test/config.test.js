@@ -42,6 +42,7 @@ test("S3 defaults target AWS, private path-style off", () => {
     sessionToken: "",
     prefix: "photos/",
     forcePathStyle: false,
+    publicUrl: "",
   });
 });
 
@@ -61,6 +62,15 @@ test("a self-hosted endpoint defaults to path-style and normalizes the prefix", 
   assert.equal(cfg.s3.sessionToken, "token");
   assert.equal(cfg.s3.prefix, "inventory/photos/");
   assert.equal(cfg.s3.forcePathStyle, true);
+});
+
+test("S3_PUBLIC_URL is optional, normalized, and must be http(s)", () => {
+  const base = { S3_BUCKET: "fotos", S3_ACCESS_KEY_ID: "key", S3_SECRET_ACCESS_KEY: "secret" };
+  assert.equal(loadConfig({ ...base, S3_PUBLIC_URL: "https://cdn.example.org/" }).s3.publicUrl, "https://cdn.example.org");
+  assert.equal(loadConfig(base).s3.publicUrl, "");
+  assert.throws(() => loadConfig({ ...base, S3_PUBLIC_URL: "cdn.example.org" }), /S3_PUBLIC_URL.*absolute http/);
+  assert.throws(() => loadConfig({ ...base, S3_PUBLIC_URL: "ftp://cdn.example.org" }), /S3_PUBLIC_URL.*absolute http/);
+  assert.throws(() => loadConfig({ S3_PUBLIC_URL: "https://cdn.example.org" }), /S3_PUBLIC_URL is set but S3_BUCKET/);
 });
 
 test("S3_FORCE_PATH_STYLE overrides the endpoint default", () => {

@@ -84,6 +84,19 @@ export class HttpError extends Error {
   }
 }
 
+/**
+ * SPEC.md §5.2: deny everything that is not listed, so a page can only load its
+ * own stylesheet, scripts and images. connect-src is for the qty fetch,
+ * manifest-src/worker-src for the PWA (§8.10), media-src for the camera stream.
+ * A public S3/CDN photo origin has to be allowed explicitly or the browser
+ * refuses the direct images from §8.8.
+ */
+export function contentSecurityPolicy(cfg) {
+  const photoOrigin = cfg.s3?.publicUrl ? new URL(cfg.s3.publicUrl).origin : "";
+  const imgSrc = photoOrigin ? `img-src 'self' data: blob: ${photoOrigin};` : "img-src 'self' data: blob:;";
+  return `default-src 'none'; style-src 'self'; script-src 'self'; ${imgSrc} connect-src 'self' blob:; manifest-src 'self'; worker-src 'self'; media-src 'self' blob:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
+}
+
 export function createApp(cfg, { db, oidc, storage: providedStorage, now = () => Date.now() }) {
   const store = createStore(db);
   const storage = providedStorage || createStorage(cfg, log);
@@ -123,6 +136,9 @@ export function createApp(cfg, { db, oidc, storage: providedStorage, now = () =>
       member: Boolean(session),
       admin: session?.role === "admin",
       csrf: session ? csrfFor(cfg.sessionSecret, rawSession) : "",
+      // Direct public object URL when S3_PUBLIC_URL is configured; otherwise the
+      // app's authenticated /photo route (which also serves the disk backend).
+      photoUrl: (name, code, id) => storage.url(name) || `/photo/${String(code).toLowerCase()}/${id}`,
       stickerUrl: (code) => stickerUrl(cfg.publicOrigin, code),
       asset: (path) => assets.url(path),
       categories: store.distinct("category"),
@@ -488,7 +504,7 @@ export function createApp(cfg, { db, oidc, storage: providedStorage, now = () =>
         if (missing) warnings.set(row.id, { total: names.length, missing });
       }
       const head = heads.get(row.id);
-      if (head) thumbs.set(row.id, { id: head.id, missing: !present.has(head.name) });
+      if (head) thumbs.set(row.id, { id: head.id, name: head.name, missing: !present.has(head.name) });
     }
     return { warnings, thumbs };
   }
@@ -1525,11 +1541,10 @@ export function createApp(cfg, { db, oidc, storage: providedStorage, now = () =>
   }
 
   // SPEC.md §5.2: the CSP denies everything that is not listed, so a page can only
-  // load its own stylesheet, scripts and images. connect-src is for the qty fetch,
-  // manifest-src/worker-src for the PWA (§8.10), media-src for the camera stream.
+  // load its own stylesheet, scripts and images (a configured public photo origin is
+  // added by contentSecurityPolicy()).
   const SECURITY_HEADERS = {
-    "content-security-policy":
-      "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data: blob:; connect-src 'self' blob:; manifest-src 'self'; worker-src 'self'; media-src 'self' blob:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    "content-security-policy": contentSecurityPolicy(cfg),
     "x-content-type-options": "nosniff",
     "x-frame-options": "DENY",
     "referrer-policy": "no-referrer",

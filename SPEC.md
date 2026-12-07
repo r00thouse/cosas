@@ -259,7 +259,9 @@ The extra directives beyond the original allowlist are load-bearing for §8.9/§
 read the picked file's own blob to honour EXIF orientation (§8.8) — `media-src 'self'
 blob:` allows the camera stream, `img-src … blob:` lets `app.js` load the picked file
 into an `<img>` before it downscales it to `photo_data`, and `manifest-src` /
-`worker-src` let the PWA manifest and the service worker load.
+`worker-src` let the PWA manifest and the service worker load. When
+`S3_PUBLIC_URL` is set, its **origin** is appended to `img-src` (§8.8), so the
+browser may load the direct public photo URLs; the rest of the policy is unchanged.
 
 CSP forbids inline `<script>` and inline `style=` attributes. This is deliberate:
 it keeps `public/app.js` and `app.css` honest and keeps templates free of
@@ -1174,14 +1176,19 @@ so the panel stays a grid and the export stays small, not for storage reasons.
   `dirname(DB_PATH)/photos`; `compose.yaml` overrides it to `/photos`, its own bind
   mount) or in an S3-compatible bucket when `S3_BUCKET` is set (§10.1). Both backends
   name objects `<item_id>-<12 hex>.<ext>`; disk files use mode `0600`, S3 objects use
-  `S3_PREFIX` (default `photos/`). The bucket is private: the app still streams the
-  bytes through `GET /photo/:code/:photo`, so no object URL or bucket policy is
-  exposed. The `item_photos` table stores only the name (`name TEXT NOT NULL UNIQUE`)
-  and `position`, a 1-based display order within the item; every read is
-  `ORDER BY position, id`, so the first row is the **main photo**. A new photo gets
-  `MAX(position) + 1`, and a reorder rewrites the whole item's positions contiguously
-  from 1. No image library, no thumbnails, no EXIF stripping — the server only sniffs
-  magic bytes.
+  `S3_PREFIX` (default `photos/`). By default the bucket is private: the app still
+  streams the bytes through `GET /photo/:code/:photo`, so no object URL or bucket
+  policy is exposed. Setting `S3_PUBLIC_URL` (Garage's web endpoint, a bucket
+  website, or a CDN) switches the templates and the API to direct public URLs built
+  as `<S3_PUBLIC_URL>/<S3_PREFIX><name>`; that mode requires a public bucket and
+  deliberately bypasses the app's auth and cache, so leave it unset for private
+  photos. Garage exposes the S3 API and the public website on different ports/URLs:
+  `S3_ENDPOINT` is the API side, `S3_PUBLIC_URL` the web side. The `item_photos`
+  table stores only the name (`name TEXT NOT NULL UNIQUE`) and `position`, a 1-based
+  display order within the item; every read is `ORDER BY position, id`, so the first
+  row is the **main photo**. A new photo gets `MAX(position) + 1`, and a reorder
+  rewrites the whole item's positions contiguously from 1. No image library, no
+  thumbnails, no EXIF stripping — the server only sniffs magic bytes.
 - **Accepted input.** `image/jpeg`, `image/png`, `image/webp`, detected from the
   bytes (never from the filename or the `Content-Type`), up to **8 MB** each.
   Anything else → 422 `err.bad_photo`; over the size cap → 413 `err.photo_too_big`;
@@ -1253,7 +1260,7 @@ so the panel stays a grid and the export stays small, not for storage reasons.
   option (§8.4) reads the same first row, so a reorder changes both views at once.
 - **Paths are absolute, and the backend is named.** `loadConfig()` resolves
   `DB_PATH` and `PHOTO_DIR`, and boot logs them as `storage` (`{db, backend, dir}` or
-  `{db, backend, endpoint, bucket, prefix}`) before anything else, so the log names
+  `{db, backend, endpoint, bucket, prefix, public_url}`) before anything else, so the log names
   the real locations instead of a value that only means something relative to the
   working directory. This is the failure the resolution exists to expose: a relative
   `PHOTO_DIR=./photos` in the container means `/app/photos`, not the `/photos` bind
@@ -2196,14 +2203,15 @@ An unknown path under `/api/v1` is a JSON `404` with the error envelope of
 | `PUBLIC_ORIGIN` | `https://cosas.hacklab.example` | no trailing slash. Drives QR URLs, redirect URI, cookie `Secure`. |
 | `DB_PATH` | `/data/cosas.db` | inside the container |
 | `PHOTO_DIR` | *(optional)* | where §8.8 image files live when S3 is not configured; defaults to `dirname(DB_PATH)/photos`. `compose.yaml` sets `/photos` and bind-mounts `${PHOTO_HOST_DIR:-./photos}` there, so the database and the images can be backed up on separate schedules. A **container** path: relative values resolve against the working directory (`./photos` = `/app/photos`, outside the mount), and both resolved paths are logged at boot |
-| `S3_BUCKET` | *(optional)* | set it to store §8.8 photos in an S3-compatible bucket instead of `PHOTO_DIR`. The bucket stays private; the app streams the bytes. Unset = disk backend |
-| `S3_ENDPOINT` | *(optional)* | absolute `http(s)` URL of a self-hosted S3 (MinIO, Garage, Ceph RGW), e.g. `https://s3.example.org`. Defaults to AWS `https://s3.<region>.amazonaws.com`. An endpoint also flips the default of `S3_FORCE_PATH_STYLE` to `1` |
+| `S3_BUCKET` | *(optional)* | set it to store §8.8 photos in an S3-compatible bucket instead of `PHOTO_DIR`. The bucket stays private and the app streams the bytes unless `S3_PUBLIC_URL` is also set. Unset = disk backend |
+| `S3_ENDPOINT` | *(optional)* | absolute `http(s)` URL of a self-hosted S3 (MinIO, Garage, Ceph RGW), e.g. `https://s3.example.org`. For Garage this is the **S3 API** endpoint (port 3900 behind TLS), not the public web endpoint. Defaults to AWS `https://s3.<region>.amazonaws.com`. An endpoint also flips the default of `S3_FORCE_PATH_STYLE` to `1` |
 | `S3_REGION` | *(optional)* | signing region, default `us-east-1`; must match the bucket's region on AWS |
 | `S3_ACCESS_KEY_ID` | *(required with `S3_BUCKET`)* | access key |
 | `S3_SECRET_ACCESS_KEY` | *(required with `S3_BUCKET`)* | secret key |
 | `S3_SESSION_TOKEN` | *(optional)* | temporary-credential token; sent as `x-amz-security-token` |
 | `S3_PREFIX` | *(optional)* | object key prefix, default `photos/`; leading slashes are dropped and a trailing slash is added. GC only looks under this prefix |
 | `S3_FORCE_PATH_STYLE` | *(optional)* | `1` = `endpoint/bucket/key`, `0` = `bucket.endpoint/key`. Default `1` when `S3_ENDPOINT` is set, else `0` |
+| `S3_PUBLIC_URL` | *(optional)* | base URL that publicly serves the bucket (Garage's web endpoint, a bucket website, or a CDN), e.g. `https://cdn.example.org`. Photos are linked as `<S3_PUBLIC_URL>/<S3_PREFIX><name>` in the item/list pages and the API; the app stops proxying those bytes. Requires a public bucket/website and bypasses the app's auth and cache. Unset = private bucket + app-proxied `/photo` URLs |
 | `SESSION_SECRET` | `<openssl rand -base64 48>` | |
 | `CODE_SECRET` | `<openssl rand -base64 48>` | **must never change** or all printed stickers die (codes are HMAC'd with it) |
 | `OIDC_DISCOVERY_URL` | `https://idm.hacklab.example/oauth2/openid/cosas/.well-known/openid-configuration` | exact per-client URL |

@@ -91,10 +91,14 @@ file is enough — no compose edits, no `-e` flags. `S3_*` values are read by th
 from the same file (`env_file`), so they need no compose interpolation either.
 
 Photos can stay on disk (`PHOTO_DIR`, the default) or go to any S3-compatible bucket
-by setting `S3_BUCKET` plus `S3_ENDPOINT`/keys. The bucket is private; the app still
-serves `/photo/...` itself. To move an existing install, stop the app and run
-`npm run migrate-storage -- --to s3 --verify --delete-source`; `--to disk` moves the
-other way, and `--dry-run` only reports. See `.env.example` for the variables.
+by setting `S3_BUCKET` plus `S3_ENDPOINT`/keys. The bucket is private by default; the
+app still serves `/photo/...` itself. Set `S3_PUBLIC_URL` only when the bucket is
+public (Garage's web endpoint, a bucket website, or a CDN): photos then get direct
+public URLs and bypass the app's auth and cache. To move an existing install, stop
+the app and run `npm run migrate-storage -- --to s3 --verify --delete-source`;
+`--to disk` moves the other way, and `--dry-run` only reports. See `.env.example`
+for the variables, including the Garage split between the S3 API endpoint and the
+public web endpoint.
 
 All state lives inside this directory, in the two bind mounts `./data` (database) and
 `./photos` (item images), plus `.env` — unless photos live in S3, in which case the

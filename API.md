@@ -144,8 +144,8 @@ A list answer:
 | Item `code` | 16 chars from Crockford base32 (`0-9 A-Z` minus `I L O U`). Case-insensitive; `2h000000nf6h9ssf` and `2H000000NF6H9SSF` are the same item. |
 | `code_pretty` | The same code in `XXXX-XXXX-XXXX-XXXX`, for printing and logs. |
 | `sticker_url` | Where a scan lands: `<origin>/r/<lowercase code>`. |
-| `main_photo_url` | API URL for the item's first photo, or `null` when it has none. Needs the same token as the photo bytes. |
-| `photos` | Every photo in display order as `{id, url, created_at}`, main photo first. Authenticated item responses only; `url` needs the same token as the photo bytes. |
+| `main_photo_url` | URL for the item's first photo, or `null` when it has none. Normally an API URL that needs the same token as the photo bytes; when the server sets `S3_PUBLIC_URL`, it is the direct public object URL and needs no token. |
+| `photos` | Every photo in display order as `{id, url, created_at}`, main photo first. Authenticated item responses only; `url` normally needs the same token as the photo bytes, but is a direct public URL when `S3_PUBLIC_URL` is set. |
 | `status` | `available`, `in_use`, `broken`, `missing`. |
 | `qty_mode` | `count` (a number of things) or `bin` (a bin, `qty` is the count inside). |
 | `for_sale` | Boolean. `true` also publishes the item in the anonymous shop window on `/`. |
@@ -345,7 +345,8 @@ curl -s -X POST "$COSAS/items/$CODE/photos" \
 ```
 
 Both answer `201 {"photos": [{id, url, created_at}], "item": {...}}`. The `url`
-points at the API path for the bytes:
+points at the API path for the bytes, unless the server sets `S3_PUBLIC_URL`, in
+which case it is a direct public object URL:
 
 ```bash
 curl -s "$COSAS/items/$CODE/photos/$ID" -H "Authorization: Bearer $COSAS_TOKEN" -o photo.jpg
@@ -353,7 +354,7 @@ curl -s "$COSAS/items/$CODE/photos/$ID" -H "Authorization: Bearer $COSAS_TOKEN" 
 
 `GET /items/:code/photos` returns display order, so its first entry is the main photo.
 The item's first photo in display order is its **main photo**: `main_photo_url` is that
-photo's API URL, or `null` when there are none. Every authenticated item response —
+photo's URL, or `null` when there are none. Every authenticated item response —
 detail, list, create, edit, loan and photo upload — also carries the full `photos`
 array in that same order, so a client can fetch every URL in one request. Reordering
 in the web app changes the order without changing the item code.

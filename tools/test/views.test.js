@@ -49,6 +49,24 @@ test("a photo whose file is missing offers an in-place replace form (§8.8)", ()
   const inputs = html.match(/<input[^>]*type="file"[^>]*>/g) || [];
   assert.equal(inputs.length, 3, "camera + files on the add form, one on replace");
 });
+test("a configured public photo URL replaces the app /photo route", () => {
+  const c = {
+    ...ctx(),
+    photoUrl: (name, code, id) => (name ? `https://cdn.example.org/photos/${name}` : `/photo/${code.toLowerCase()}/${id}`),
+  };
+  const name = "4-abcdef012345.jpg";
+  const panel = String(photoPanel(c, {}, "AAAA000000000001", [{ id: 4, name }]));
+  assert.match(panel, new RegExp(`<img class="photo-thumb" src="https://cdn\\.example\\.org/photos/${name}"`));
+  assert.match(panel, new RegExp(`<a href="https://cdn\\.example\\.org/photos/${name}"`));
+
+  const rows = [{ id: 1, code: "AAAA000000000001", name: "Con foto", category: "cable", status: "available", location: "", qty: 1 }];
+  const list = String(listPage(c, {
+    rows, total: 1, page: 1, pages: 1, filters: {}, showPhotos: true,
+    photoThumbs: new Map([[1, { id: 4, name, missing: false }]]),
+  }));
+  assert.match(list, new RegExp(`<img class="list-thumb" src="https://cdn\\.example\\.org/photos/${name}"`));
+});
+
 test("the first photo is marked main and every tile has arrow/main forms (§8.8)", () => {
   const html = String(photoPanel(ctx(), {}, "AAAA000000000001", [{ id: 4 }, { id: 5 }, { id: 6 }]));
   const tiles = html.split("<li ").slice(1);

@@ -143,13 +143,18 @@ function bulkPanel(c) {
 </details>`;
 }
 
+/** Direct S3 public URL when configured, else the app's authenticated photo route. */
+function photoHref(c, name, code, id) {
+  return c.photoUrl ? c.photoUrl(name, code, id) : `/photo/${String(code).toLowerCase()}/${id}`;
+}
+
 /** The list's main-photo square: image when there is one, neutral placeholder otherwise. */
 function listThumb(c, row, thumb) {
   const label = c.t("list.photo_placeholder");
   if (!thumb || thumb.missing) {
     return html`<span class="list-thumb list-thumb-empty" role="img" aria-label="${label}" title="${label}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg></span>`;
   }
-  return html`<img class="list-thumb" src="/photo/${row.code.toLowerCase()}/${thumb.id}" alt="" loading="lazy">`;
+  return html`<img class="list-thumb" src="${photoHref(c, thumb.name, row.code, thumb.id)}" alt="" loading="lazy">`;
 }
 
 export function listPage(c, {
@@ -915,7 +920,7 @@ function photoMoveForm(c, code, id, dir, label, text) {
 /** The item's photos, order controls, missing-file recovery, and upload form (§8.8). */
 export function photoPanel(c, item, code, photos = [], missingPhotoIds = new Set()) {
   const { t } = c;
-  const base = `/photo/${code.toLowerCase()}`;
+  const src = (p) => photoHref(c, p.name, code, p.id);
   const missing = photos.filter((p) => missingPhotoIds.has(p.id)).length;
   return html`
 <section class="panel photo-panel">
@@ -958,7 +963,7 @@ ${csrfField(c)}
   }
   return html`<li class="${main ? "photo-main" : ""}">
 <div class="photo-frame">
-<a href="${base}/${p.id}"><img class="photo-thumb" src="${base}/${p.id}" alt="${t("item.photo")}" loading="lazy"></a>
+<a href="${src(p)}"><img class="photo-thumb" src="${src(p)}" alt="${t("item.photo")}" loading="lazy"></a>
 ${badge}
 </div>
 ${tools}
