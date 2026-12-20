@@ -36,6 +36,20 @@ test("the planner toolbar and saved-plan rows both offer Open", () => {
   assert.match(doc, /class="button planner-plan-open" href="\/planner\/4">Open<\/a>/);
 });
 
+test("a single photo still opens the gallery from cards and palette rows", () => {
+  const photos = ["/photo/AAAA000000000001/1"];
+  const item = { id: 7, item_id: 7, box_id: null, x: 0, y: 0, code: "AAAA000000000001", name: "Cámara", photos };
+  const doc = String(plannerPage(ctx("en"), {
+    plan: { id: 4, name: "Taller", revision: 1, boxes: [], items: [item] },
+    plans: [],
+    palette: [item],
+  }));
+  const card = /<img class="planner-card-photo planner-photo-gallery" src="\/photo\/AAAA000000000001\/1" alt="" draggable="false" loading="lazy" title="View photos">/;
+  const thumb = /<img class="planner-palette-thumb planner-photo-gallery" src="\/photo\/AAAA000000000001\/1" alt="" draggable="false" loading="lazy" title="View photos">/;
+  assert.match(doc, card);
+  assert.match(doc, thumb);
+});
+
 test("photo fields offer the rear camera and the file picker, both as name=photo (§8.8)", () => {
   for (const html of [
     String(registerPage(ctx(), { code: "AAAA000000000001" })),

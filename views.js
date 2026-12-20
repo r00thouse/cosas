@@ -1457,8 +1457,7 @@ function plannerPhotos(item) {
 function plannerCardPhoto(c, item) {
   const photos = plannerPhotos(item);
   if (photos.length) {
-    const title = photos.length > 1 ? c.t("planner.gallery_view") : "";
-    return html`<img class="planner-card-photo${photos.length > 1 ? " planner-photo-gallery" : ""}" src="${photos[0]}" alt="" draggable="false" loading="lazy" title="${title}">`;
+    return html`<img class="planner-card-photo planner-photo-gallery" src="${photos[0]}" alt="" draggable="false" loading="lazy" title="${c.t("planner.gallery_view")}">`;
   }
   const label = c.t("list.photo_placeholder");
   return html`<span class="planner-card-photo planner-card-photo-empty" role="img" aria-label="${label}" title="${label}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg></span>`;
@@ -1492,9 +1491,8 @@ function plannerPaletteMarkup(c, items, onPlanIds) {
     const id = item.item_id ?? item.id;
     const added = onPlanIds.has(id);
     const photos = plannerPhotos(item);
-    const thumbTitle = photos.length > 1 ? t("planner.gallery_view") : "";
     const thumb = photos.length
-      ? html`<img class="planner-palette-thumb${photos.length > 1 ? " planner-photo-gallery" : ""}" src="${photos[0]}" alt="" draggable="false" loading="lazy" title="${thumbTitle}">`
+      ? html`<img class="planner-palette-thumb planner-photo-gallery" src="${photos[0]}" alt="" draggable="false" loading="lazy" title="${t("planner.gallery_view")}">`
       : html`<span class="planner-palette-thumb planner-palette-thumb-empty" role="img" aria-label="${t("list.photo_placeholder")}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg></span>`;
     return html`<div class="planner-palette-row" data-palette-row data-photos="${JSON.stringify(photos)}">
   ${thumb}

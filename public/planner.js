@@ -409,12 +409,12 @@
 
     if (photos.length) {
       var img = document.createElement("img");
-      img.className = "planner-card-photo" + (photos.length > 1 ? " planner-photo-gallery" : "");
+      img.className = "planner-card-photo planner-photo-gallery";
       img.src = photos[0];
       img.alt = "";
       img.draggable = false;
       img.loading = "lazy";
-      if (photos.length > 1) img.title = msg("gallery-view");
+      img.title = msg("gallery-view");
       el.appendChild(img);
     } else {
       el.appendChild(photoPlaceholder("card"));
@@ -471,12 +471,12 @@
 
       if (photos.length) {
         var img = document.createElement("img");
-        img.className = "planner-palette-thumb" + (photos.length > 1 ? " planner-photo-gallery" : "");
+        img.className = "planner-palette-thumb planner-photo-gallery";
         img.src = photos[0];
         img.alt = "";
         img.draggable = false;
         img.loading = "lazy";
-        if (photos.length > 1) img.title = msg("gallery-view");
+        img.title = msg("gallery-view");
         row.appendChild(img);
       } else {
         row.appendChild(photoPlaceholder("palette"));
@@ -1136,7 +1136,7 @@
       var photoCard = photo.closest("[data-plan-item]");
       if (photoCard) {
         var photos = parsePhotosAttr(photoCard);
-        if (photos.length > 1) {
+        if (photos.length) {
           openGallery(photos, photoCard.getAttribute("data-name") || photoCard.getAttribute("data-code") || "", 0);
         }
       }
@@ -1283,7 +1283,7 @@
       var thumbRow = thumb.closest("[data-palette-row]");
       if (thumbRow) {
         var photos = parsePhotosAttr(thumbRow);
-        if (photos.length > 1) {
+        if (photos.length) {
           var nameEl = thumbRow.querySelector(".planner-palette-name");
           openGallery(photos, nameEl ? nameEl.textContent : "", 0);
         }
@@ -1557,7 +1557,7 @@
   function openGallery(photos, title, index) {
     if (!galleryDialog || !galleryImg) return;
     var list = cleanPhotos(photos);
-    if (list.length < 2) return;
+    if (!list.length) return;
     gallery.photos = list;
     gallery.title = title || "";
     gallery.index = index || 0;
