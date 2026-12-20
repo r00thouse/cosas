@@ -26,7 +26,7 @@ import { sign, unsign, csrfFor, csrfValid, newSecret, clientIp, createLimiter } 
 import { OidcClient, pkcePair, roleDiagnostics, safeNext, OidcError } from "./oidc.js";
 import * as V from "./views.js";
 import { html } from "./html.js";
-import { dateInZone, localInput, parseDateTime } from "./time.js";
+import { dateInZone, localInput, parseDateTime, formatDateTime } from "./time.js";
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const PUBLIC_DIR = join(HERE, "public");
@@ -39,7 +39,7 @@ const assets = createAssets(PUBLIC_DIR, {
 });
 // What the service worker precaches. The manifest is versioned through the same
 // global hash, so the worker and the manifest always agree on icon URLs.
-const SW_ASSETS = ["/static/app.css", "/static/app.js", "/static/scan.js", "/vendor/jsQR.js", "/static/icon-192.png", "/static/icon-512.png"];
+const SW_ASSETS = ["/static/app.css", "/static/app.js", "/static/scan.js", "/static/planner.js", "/vendor/jsQR.js", "/static/icon-192.png", "/static/icon-512.png"];
 const MIME = {
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -663,6 +663,104 @@ export function createApp(cfg, { db, oidc, storage: providedStorage, now = () =>
     if (e.message === "name_required") errors.name = "events.err.name_required";
     else if (e.message === "range") errors.range = "events.err.range";
     else throw e;
+  }
+
+  // ---------------------------------------------------------------- planner (§8.17)
+
+  async function plannerPhotoState(c, items) {
+    const present = await storage.list();
+    const heads = store.photoHeads();
+    return items.map((it) => {
+      const itemId = it.item_id ?? it.id;
+      const head = heads.get(itemId);
+      const photo_url = head && present.has(head.name) ? c.photoUrl(head.name, it.code, head.id) : "";
+      return { ...it, item_id: itemId, photo_url };
+    });
+  }
+
+  async function plannerState(c, plan) {
+    if (!plan) return null;
+    return { ...plan, items: await plannerPhotoState(c, plan.items) };
+  }
+
+  function plannerPlansFor(c, plans) {
+    return plans.map((p) => ({
+      ...p,
+      updated_label: formatDateTime(c.lang, p.updated_at),
+      counts_label: c.t("planner.plan_counts", { boxes: p.box_count || 0, items: p.item_count || 0 }),
+    }));
+  }
+
+  async function plannerPalette(c) {
+    const rows = store.listLive({ limit: 50, offset: 0 });
+    return plannerPhotoState(c, rows);
+  }
+
+  async function handlePlanner(req, res, session) {
+    const c = ctxFor(req, session);
+    const [palette] = await Promise.all([plannerPalette(c)]);
+    sendHtml(req, res, 200, V.plannerPage(c, {
+      plan: null,
+      plans: plannerPlansFor(c, store.plannerPlans()),
+      palette,
+    }));
+  }
+
+  async function handlePlannerPlan(req, res, session, url, { id }) {
+    const plan = store.plannerPlan(id);
+    const c = ctxFor(req, session);
+    if (!plan) return sendHtml(req, res, 404, V.plannerMissingPage(c));
+    const [state, palette] = await Promise.all([plannerState(c, plan), plannerPalette(c)]);
+    sendHtml(req, res, 200, V.plannerPage(c, {
+      plan: state,
+      plans: plannerPlansFor(c, store.plannerPlans()),
+      palette,
+    }));
+  }
+
+  async function postPlannerNew(req, res, session, { form, wantsJson }) {
+    const c = ctxFor(req, session);
+    const name = String(form.name ?? "").trim().slice(0, 120) || c.t("planner.untitled");
+    const plan = await plannerState(c, store.createPlan(name));
+    if (wantsJson) return sendJson(req, res, 200, { ok: true, plan });
+    redirect(res, `/planner/${plan.id}`);
+  }
+
+  async function handlePlannerPlansApi(req, res, session) {
+    const c = ctxFor(req, session);
+    sendJson(req, res, 200, { plans: plannerPlansFor(c, store.plannerPlans()) });
+  }
+
+  async function postPlannerMutate(req, res, session, { form }) {
+    let payload;
+    try {
+      payload = JSON.parse(String(form.payload ?? ""));
+    } catch {
+      return sendJson(req, res, 400, { error: "bad_request" });
+    }
+    if (!payload || typeof payload !== "object") return sendJson(req, res, 400, { error: "bad_request" });
+    const planId = Number(payload.plan_id);
+    const action = String(payload.action ?? "");
+    const input = payload.input && typeof payload.input === "object" ? payload.input : {};
+    let result;
+    try {
+      result = store.plannerMutate(planId, payload.revision, action, input);
+    } catch (e) {
+      if (!(e instanceof Conflict)) throw e;
+      const status = e.message === "stale_revision" ? 409 : e.message === "plan_deleted" ? 410 : e.message === "box_not_found" || e.message === "item_not_found" ? 404 : 422;
+      return sendJson(req, res, status, { error: e.message });
+    }
+    if (!result) return sendJson(req, res, 200, { ok: true, deleted: true });
+    const c = ctxFor(req, session);
+    sendJson(req, res, 200, { ok: true, plan: await plannerState(c, result) });
+  }
+
+  async function postPlannerSearch(req, res, session, { form }) {
+    const q = String(form.q ?? "").trim().slice(0, 100);
+    const c = ctxFor(req, session);
+    const rows = store.listLive({ q, limit: 50, offset: 0 });
+    const total = store.countFiltered({ q });
+    sendJson(req, res, 200, { items: await plannerPhotoState(c, rows), total });
   }
 
   /** GET /events: list and filter events. */
@@ -1479,6 +1577,12 @@ export function createApp(cfg, { db, oidc, storage: providedStorage, now = () =>
     ["POST", "/items/new", postItemsNew, "member"],
     ["POST", "/bulk", postBulk, "member"],
     ["GET", "/add", (req, res, s, url) => handleAdd(req, res, s, url), "member"],
+    ["GET", "/planner", (req, res, s) => handlePlanner(req, res, s), "user"],
+    ["GET", "/planner/api/plans", (req, res, s) => handlePlannerPlansApi(req, res, s), "user"],
+    ["POST", "/planner/new", postPlannerNew, "user"],
+    ["POST", "/planner/api/mutate", postPlannerMutate, "user"],
+    ["POST", "/planner/api/search", postPlannerSearch, "user"],
+    ["GET", "/planner/:id", (req, res, s, url, p) => handlePlannerPlan(req, res, s, url, p), "user"],
     ["GET", "/events", (req, res, s, url) => handleEvents(req, res, s, url), "user"],
     ["GET", "/events/new", (req, res, s) => handleEventNew(req, res, s), "member"],
     ["POST", "/events/new", postEventCreate, "member"],

@@ -1650,3 +1650,65 @@ test("api: events are readable with read scope but written with write; kiosk is 
   assert.equal((await readCall("/events", jsonBody({ name: "Nope", starts_at: "2026-01-01T00:00:00Z", ends_at: "2026-01-02T00:00:00Z" }))).status, 403);
   assert.equal((await api(kiosk)("/events")).status, 403);
 });
+
+test("planner: a member builds a plan with autosaves and stale writes are refused (§8.17)", async () => {
+  const anon = client();
+  assert.equal((await anon("/planner")).status, 403, "the planner needs a signed-in member");
+  const admin = await login("admin");
+  const code = await registerItem(admin, { name: "Monitor de taller", category: "video", location: "Shelf P" });
+  const member = await login("member");
+  const page = await member("/planner");
+  assert.equal(page.status, 200);
+  assert.match(page.text, /data-planner-app/);
+  assert.match(page.text, /data-planner-board/);
+  const csrf = csrfOf(page);
+
+  const search = await member("/planner/api/search", form({ _csrf: csrf, q: "Monitor de taller" }));
+  assert.equal(search.status, 200);
+  const found = JSON.parse(search.text);
+  assert.equal(found.total, 1);
+  const item = found.items[0];
+  assert.equal(item.code.toLowerCase(), code);
+
+  const created = await member("/planner/new", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+    body: new URLSearchParams({ _csrf: csrf, name: "Feria" }).toString(),
+  });
+  assert.equal(created.status, 200);
+  const plan = JSON.parse(created.text).plan;
+  assert.equal(plan.name, "Feria");
+  assert.equal(plan.revision, 1);
+
+  const mutate = (payload) => member("/planner/api/mutate", form({ _csrf: csrf, payload: JSON.stringify(payload) }));
+  let res = await mutate({ plan_id: plan.id, revision: plan.revision, action: "add_box", input: { label: "Mesa 1", x: 100, y: 100 } });
+  assert.equal(res.status, 200);
+  let state = JSON.parse(res.text).plan;
+  const box = state.boxes[0];
+  assert.equal(box.label, "Mesa 1");
+
+  res = await mutate({ plan_id: plan.id, revision: state.revision, action: "add_item", input: { item_id: item.id, box_id: box.id, x: 0, y: 0 } });
+  assert.equal(res.status, 200);
+  state = JSON.parse(res.text).plan;
+  assert.equal(state.items.length, 1);
+  assert.equal(state.items[0].name, "Monitor de taller");
+  assert.equal(state.items[0].box_id, box.id);
+
+  res = await mutate({ plan_id: plan.id, revision: plan.revision, action: "rename_plan", input: { name: "Stale" } });
+  assert.equal(res.status, 409, "a stale revision never overwrites a newer save");
+  assert.equal(JSON.parse(res.text).error, "stale_revision");
+
+  const detail = await member(`/planner/${plan.id}`);
+  assert.equal(detail.status, 200);
+  assert.match(detail.text, /Feria/);
+  assert.match(detail.text, /Monitor de taller/);
+  const plans = JSON.parse((await member("/planner/api/plans")).text).plans;
+  assert.ok(plans.some((p) => p.id === plan.id && p.item_count === 1));
+
+  res = await mutate({ plan_id: plan.id, revision: state.revision, action: "delete_plan", input: {} });
+  assert.equal(res.status, 200);
+  assert.equal(JSON.parse(res.text).deleted, true);
+  assert.equal((await member(`/planner/${plan.id}`)).status, 404);
+  res = await mutate({ plan_id: plan.id, revision: state.revision + 1, action: "rename_plan", input: { name: "Old" } });
+  assert.equal(res.status, 410, "a deleted plan reports gone, not stale");
+});

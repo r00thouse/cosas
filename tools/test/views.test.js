@@ -18,12 +18,12 @@ test("the header nav is a menu button with options grouped by category (§8.10)"
   assert.deepEqual(labels, ["Inventory", "Events and loans", "Administration"]);
   const menu = admin.slice(admin.indexOf('class="nav-menu"'), admin.indexOf("</nav>"));
   const hrefs = [...menu.matchAll(/<a[^>]*href="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(hrefs, ["/", "/add", "/events", "/leases", "/codes", "/export.csv", "/audit", "/admin/tokens"]);
+  assert.deepEqual(hrefs, ["/", "/planner", "/add", "/events", "/leases", "/codes", "/export.csv", "/audit", "/admin/tokens"]);
 
   const reader = String(layout({ ...ctx("en"), admin: false }, { title: "x", body: "", page: "events" }));
   assert.match(reader, /aria-current="page">Events</);
   assert.doesNotMatch(reader, /nav-add|\/codes|\/export\.csv|\/leases|\/audit|\/admin\/tokens/);
-  assert.match(reader, /Inventory<\/p>[\s\S]*href="\/"[\s\S]*Events and loans<\/p>/);
+  assert.match(reader, /Inventory<\/p>[\s\S]*href="\/planner"[\s\S]*Events and loans<\/p>/);
 });
 
 test("photo fields offer the rear camera and the file picker, both as name=photo (§8.8)", () => {

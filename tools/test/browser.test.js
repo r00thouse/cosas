@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 const root = new URL("../../public/", import.meta.url);
 const read = (name) => readFileSync(new URL(name, root), "utf8");
 
-const JS_FILES = ["app.js", "scan.js", "sw.js"];
+const JS_FILES = ["app.js", "scan.js", "planner.js", "sw.js"];
 const CSS_FILES = ["app.css"];
 
 const BANNED_JS = [

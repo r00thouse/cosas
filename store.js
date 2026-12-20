@@ -20,6 +20,15 @@ const AUDIT_ACTIONS = [
 
 export const nowIso = () => new Date().toISOString();
 
+/** Board geometry shared by the server clamps and public/planner.js. */
+export const PLANNER = Object.freeze({
+  W: 4000, H: 3000,
+  CARD_W: 190, CARD_H: 140,
+  BOX_MIN_W: 220, BOX_MIN_H: 190,
+  BOX_HEADER_H: 36, BOX_PAD: 8,
+  BOX_DEFAULT_W: 340, BOX_DEFAULT_H: 260,
+});
+
 export class Conflict extends Error {}
 
 export function createStore(db, { log } = {}) {
@@ -96,6 +105,23 @@ export function createStore(db, { log } = {}) {
         sum(CASE WHEN state = 'lost' THEN 1 ELSE 0 END) AS lost,
         sum(CASE WHEN state = 'out' AND missing_at IS NOT NULL THEN 1 ELSE 0 END) AS missing
       FROM event_items WHERE event_id = ?`),
+    // Planner (§8.17).
+    planById: db.prepare("SELECT * FROM plans WHERE id = ?"),
+    planList: db.prepare(`SELECT p.*,
+        (SELECT count(*) FROM plan_items pi JOIN items i ON i.id = pi.item_id
+          WHERE pi.plan_id = p.id AND i.deleted_at IS NULL) AS item_count,
+        (SELECT count(*) FROM plan_boxes pb WHERE pb.plan_id = p.id) AS box_count
+      FROM plans p ORDER BY p.updated_at DESC, p.id DESC`),
+    planBoxes: db.prepare("SELECT id, plan_id, label, x, y, w, h FROM plan_boxes WHERE plan_id = ? ORDER BY id"),
+    planItems: db.prepare(`SELECT pi.id, pi.plan_id, pi.item_id, pi.box_id, pi.x, pi.y,
+        i.code, i.name, i.model, i.category, i.status, i.location, i.qty
+      FROM plan_items pi JOIN items i ON i.id = pi.item_id
+      WHERE pi.plan_id = ? AND i.deleted_at IS NULL ORDER BY pi.id`),
+    planBox: db.prepare("SELECT * FROM plan_boxes WHERE id = ? AND plan_id = ?"),
+    planItem: db.prepare("SELECT * FROM plan_items WHERE id = ? AND plan_id = ?"),
+    planItemByItem: db.prepare("SELECT * FROM plan_items WHERE plan_id = ? AND item_id = ?"),
+    planBoxItems: db.prepare("SELECT * FROM plan_items WHERE plan_id = ? AND box_id = ? ORDER BY id"),
+    plansOfItem: db.prepare("SELECT DISTINCT plan_id FROM plan_items WHERE item_id = ?"),
   };
 
   function audit(code, action, actor, before, after, at) {
@@ -383,8 +409,14 @@ export function createStore(db, { log } = {}) {
     const now = nowIso();
     return tx(() => {
       if (openEventOf(id)) throw new Conflict("item_in_event");
+      const planIds = stmt.plansOfItem.all(id).map((r) => r.plan_id);
       db.prepare("UPDATE items SET deleted_at = ?, updated_at = ? WHERE id = ?").run(now, now, id);
       stmt.deleteCode.run(before.code);
+      if (planIds.length) {
+        db.prepare("DELETE FROM plan_items WHERE item_id = ?").run(id);
+        const bump = db.prepare("UPDATE plans SET revision = revision + 1, updated_at = ? WHERE id = ?");
+        for (const planId of planIds) bump.run(now, planId);
+      }
       audit(before.code, "delete", actor, before, null, now);
       return stmt.byId.get(id);
     });
@@ -992,6 +1024,143 @@ export function createStore(db, { log } = {}) {
       .all(...codes, limit);
   }
 
+  // Planner (§8.17): plans hold boxes and item cards. Every mutation checks the
+  // plan revision and bumps it in the same transaction; state is returned whole.
+  const clampNum = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const coord = (v, fallback) => {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) ? n : fallback;
+  };
+  const cleanLabel = (v, fallback) => {
+    const s = String(v ?? "").trim().slice(0, 120);
+    return s || fallback;
+  };
+  function clampCard(x, y, box) {
+    const P = PLANNER;
+    if (!box) {
+      return {
+        x: clampNum(x, 0, P.W - P.CARD_W),
+        y: clampNum(y, 0, P.H - P.CARD_H),
+      };
+    }
+    const minX = box.x + P.BOX_PAD;
+    const maxX = Math.max(minX, box.x + box.w - P.BOX_PAD - P.CARD_W);
+    const minY = box.y + P.BOX_HEADER_H;
+    const maxY = Math.max(minY, box.y + box.h - P.BOX_PAD - P.CARD_H);
+    return { x: clampNum(x, minX, maxX), y: clampNum(y, minY, maxY) };
+  }
+  function planState(planId) {
+    const plan = stmt.planById.get(planId);
+    if (!plan) return null;
+    return {
+      ...plan,
+      boxes: stmt.planBoxes.all(planId),
+      items: stmt.planItems.all(planId),
+    };
+  }
+  const listPlans = () => stmt.planList.all();
+  function createPlan(name) {
+    const now = nowIso();
+    const clean = cleanLabel(name, "Untitled plan");
+    const info = db
+      .prepare("INSERT INTO plans (name, revision, created_at, updated_at) VALUES (?, 1, ?, ?)")
+      .run(clean, now, now);
+    return planState(Number(info.lastInsertRowid));
+  }
+  function plannerMutate(planId, revision, action, input = {}) {
+    return tx(() => {
+      const plan = stmt.planById.get(planId);
+      if (!plan) throw new Conflict("plan_deleted");
+      if (Number(revision) !== plan.revision) throw new Conflict("stale_revision");
+      const now = nowIso();
+      const P = PLANNER;
+      const boxOf = (id) => {
+        const box = stmt.planBox.get(Number(id), planId);
+        if (!box) throw new Conflict("box_not_found");
+        return box;
+      };
+      const itemRowOf = (id) => {
+        const row = stmt.planItem.get(Number(id), planId);
+        if (!row) throw new Conflict("item_not_found");
+        return row;
+      };
+
+      if (action === "add_box") {
+        const w = clampNum(coord(input.w, P.BOX_DEFAULT_W), P.BOX_MIN_W, P.W);
+        const h = clampNum(coord(input.h, P.BOX_DEFAULT_H), P.BOX_MIN_H, P.H);
+        const x = clampNum(coord(input.x, 80), 0, P.W - w);
+        const y = clampNum(coord(input.y, 80), 0, P.H - h);
+        db.prepare("INSERT INTO plan_boxes (plan_id, label, x, y, w, h) VALUES (?, ?, ?, ?, ?, ?)")
+          .run(planId, cleanLabel(input.label, "Box"), x, y, w, h);
+      } else if (action === "rename_box") {
+        const box = boxOf(input.box_id);
+        const label = String(input.label ?? "").trim().slice(0, 120);
+        if (!label) throw new Conflict("box_label_required");
+        db.prepare("UPDATE plan_boxes SET label = ? WHERE id = ? AND plan_id = ?").run(label, box.id, planId);
+      } else if (action === "delete_box") {
+        const box = boxOf(input.box_id);
+        db.prepare("UPDATE plan_items SET box_id = NULL WHERE plan_id = ? AND box_id = ?").run(planId, box.id);
+        db.prepare("DELETE FROM plan_boxes WHERE id = ? AND plan_id = ?").run(box.id, planId);
+      } else if (action === "move_box") {
+        const box = boxOf(input.box_id);
+        const x = clampNum(coord(input.x, box.x), 0, P.W - box.w);
+        const y = clampNum(coord(input.y, box.y), 0, P.H - box.h);
+        const dx = x - box.x;
+        const dy = y - box.y;
+        db.prepare("UPDATE plan_boxes SET x = ?, y = ? WHERE id = ? AND plan_id = ?").run(x, y, box.id, planId);
+        if (dx || dy) {
+          db.prepare("UPDATE plan_items SET x = x + ?, y = y + ? WHERE plan_id = ? AND box_id = ?")
+            .run(dx, dy, planId, box.id);
+        }
+      } else if (action === "resize_box") {
+        const box = boxOf(input.box_id);
+        let minW = P.BOX_MIN_W;
+        let minH = P.BOX_MIN_H;
+        for (const child of stmt.planBoxItems.all(planId, box.id)) {
+          minW = Math.max(minW, child.x + P.CARD_W + P.BOX_PAD - box.x);
+          minH = Math.max(minH, child.y + P.CARD_H + P.BOX_PAD - box.y);
+        }
+        const maxW = P.W - box.x;
+        const maxH = P.H - box.y;
+        const w = clampNum(coord(input.w, box.w), Math.min(minW, maxW), maxW);
+        const h = clampNum(coord(input.h, box.h), Math.min(minH, maxH), maxH);
+        db.prepare("UPDATE plan_boxes SET w = ?, h = ? WHERE id = ? AND plan_id = ?").run(w, h, box.id, planId);
+      } else if (action === "add_item") {
+        const item = stmt.byId.get(Number(input.item_id));
+        if (!item || item.deleted_at) throw new Conflict("item_deleted");
+        if (stmt.planItemByItem.get(planId, item.id)) throw new Conflict("already_in_plan");
+        const box = input.box_id ? boxOf(input.box_id) : null;
+        const pos = clampCard(coord(input.x, 80), coord(input.y, 80), box);
+        db.prepare("INSERT INTO plan_items (plan_id, item_id, box_id, x, y) VALUES (?, ?, ?, ?, ?)")
+          .run(planId, item.id, box ? box.id : null, pos.x, pos.y);
+      } else if (action === "move_item") {
+        const row = itemRowOf(input.plan_item_id);
+        const box = input.box_id ? boxOf(input.box_id) : null;
+        const pos = clampCard(coord(input.x, row.x), coord(input.y, row.y), box);
+        db.prepare("UPDATE plan_items SET box_id = ?, x = ?, y = ? WHERE id = ? AND plan_id = ?")
+          .run(box ? box.id : null, pos.x, pos.y, row.id, planId);
+      } else if (action === "remove_item") {
+        const row = itemRowOf(input.plan_item_id);
+        db.prepare("DELETE FROM plan_items WHERE id = ? AND plan_id = ?").run(row.id, planId);
+      } else if (action === "rename_plan") {
+        const name = String(input.name ?? "").trim().slice(0, 120);
+        if (!name) throw new Conflict("name_required");
+        db.prepare("UPDATE plans SET name = ? WHERE id = ?").run(name, planId);
+      } else if (action === "delete_plan") {
+        db.prepare("DELETE FROM plan_items WHERE plan_id = ?").run(planId);
+        db.prepare("DELETE FROM plan_boxes WHERE plan_id = ?").run(planId);
+        db.prepare("DELETE FROM plans WHERE id = ?").run(planId);
+        return null;
+      } else {
+        throw new Conflict("unknown_action");
+      }
+      db.prepare("UPDATE plans SET revision = revision + 1, updated_at = ? WHERE id = ?").run(now, planId);
+      return planState(planId);
+    });
+  }
+  const plannerPlan = (id) => planState(Number(id));
+  const plannerPlans = () => listPlans();
+
   /** Total number of non-deleted items. */
   const countLive = () => db.prepare("SELECT count(*) AS n FROM items WHERE deleted_at IS NULL").get().n;
   /** Number of non-deleted items matching the same filters as listLive(). */
@@ -1102,6 +1271,11 @@ export function createStore(db, { log } = {}) {
     startEventCheck,
     eventsOfItem,
     openEventOf,
+    // Planner (§8.17).
+    plannerPlans,
+    plannerPlan,
+    createPlan,
+    plannerMutate,
   };
 }
 

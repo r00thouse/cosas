@@ -30,13 +30,13 @@ function cropTemplate(c) {
 </template>`;
 }
 
-const NAV_SECTION = { list: "home", item: "home", gone: "home", taken: "home", add: "add", register: "add", codes: "codes", tokens: "tokens", leases: "leases", events: "events", event: "events", scan: "events", audit: "audit" };
+const NAV_SECTION = { list: "home", item: "home", gone: "home", taken: "home", add: "add", register: "add", planner: "planner", codes: "codes", tokens: "tokens", leases: "leases", events: "events", event: "events", scan: "events", audit: "audit" };
 
 export function pageCtx(t, lang, session) {
   return { t, lang, session, member: Boolean(session) };
 }
 
-export function layout(c, { title, body, page = "", cropper = false }) {
+export function layout(c, { title, body, page = "", cropper = false, wide = false, planner = false }) {
   const { t, lang, member, admin, session } = c;
   const asset = c.asset || ((p) => p);
   // Which nav entry the page belongs to, so the menu shows where you are. Registering
@@ -49,6 +49,7 @@ export function layout(c, { title, body, page = "", cropper = false }) {
       label: t("nav.cat.inventory"),
       links: [
         html`<a href="/"${current("home")}>${t("nav.home")}</a>`,
+        ...(member ? [html`<a href="/planner"${current("planner")}>${t("nav.planner")}</a>`] : []),
         ...(admin ? [html`<a class="nav-add" href="/add"${current("add")}>${t("nav.add")}</a>`] : []),
       ],
     },
@@ -90,7 +91,7 @@ ${cropper ? raw(`<link rel="stylesheet" href="${asset("/vendor/cropper.css")}">`
 <link rel="apple-touch-icon" href="${asset("/static/icon-180.png")}">
 </head>
 <body data-page="${page}">
-<div class="wrap">
+<div class="wrap${wide ? " wrap-wide" : ""}">
 <header class="top">
   <a class="brand" href="/">${t("app.title")}</a>
   <nav class="nav-main">
@@ -120,6 +121,7 @@ ${body}
 <footer>${t("app.title")} · ${t("footer.made_by")}</footer>
 </div>
 ${cropper ? raw(`<script src="${asset("/vendor/cropper.js")}" defer></script>`) : raw("")}
+${planner ? raw(`<script src="${asset("/static/planner.js")}" defer></script>`) : raw("")}
 <script src="${asset("/static/app.js")}" defer></script>
 </body>
 </html>`;
@@ -1444,3 +1446,176 @@ export function sheetSvg(stickers, { host }) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}mm" height="${height}mm" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="#fff"/>${parts.join("")}</svg>`;
 }
 
+
+// -------------------------------------------------------------- planner (§8.17)
+
+function plannerCardPhoto(c, item) {
+  if (item.photo_url) {
+    return html`<img class="planner-card-photo" src="${item.photo_url}" alt="" draggable="false" loading="lazy">`;
+  }
+  const label = c.t("list.photo_placeholder");
+  return html`<span class="planner-card-photo planner-card-photo-empty" role="img" aria-label="${label}" title="${label}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg></span>`;
+}
+
+function plannerBoxMarkup(c, box) {
+  const { t } = c;
+  return html`<div class="planner-box" data-box data-box-id="${box.id}" data-x="${box.x}" data-y="${box.y}" data-w="${box.w}" data-h="${box.h}">
+  <div class="planner-box-header" data-box-handle>
+    <input class="planner-box-label" data-box-label value="${box.label}" maxlength="120" aria-label="${t("planner.box_label")}" autocomplete="off">
+    <button type="button" class="planner-box-remove" data-box-remove aria-label="${t("planner.remove_box")}">×</button>
+  </div>
+  <span class="planner-box-handle" data-box-resize aria-hidden="true"></span>
+</div>`;
+}
+
+function plannerCardMarkup(c, item) {
+  const { t } = c;
+  return html`<div class="planner-card" data-plan-item data-plan-item-id="${item.id}" data-item-id="${item.item_id}" data-box-id="${item.box_id ?? ""}" data-x="${item.x}" data-y="${item.y}" data-code="${item.code}" data-name="${item.name}" data-photo="${item.photo_url || ""}">
+  ${plannerCardPhoto(c, item)}
+  <div class="planner-card-info"><span class="planner-card-name">${item.name || item.code}</span><span class="planner-card-code">${item.code}</span></div>
+  <button type="button" class="planner-card-remove" data-card-remove aria-label="${t("planner.remove_item")}">×</button>
+</div>`;
+}
+
+function plannerPaletteMarkup(c, items, onPlanIds) {
+  const { t } = c;
+  if (!items.length) return html`<p class="hint" data-palette-empty>${t("planner.no_items")}</p>`;
+  return items.map((item) => {
+    const id = item.item_id ?? item.id;
+    const added = onPlanIds.has(id);
+    const thumb = item.photo_url
+      ? html`<img class="planner-palette-thumb" src="${item.photo_url}" alt="" loading="lazy">`
+      : html`<span class="planner-palette-thumb planner-palette-thumb-empty" role="img" aria-label="${t("list.photo_placeholder")}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg></span>`;
+    return html`<div class="planner-palette-row" data-palette-row>
+  ${thumb}
+  <div class="planner-palette-text">
+    <strong class="planner-palette-name">${item.name || item.code}</strong>
+    <span class="planner-palette-code">${item.code}</span>
+    ${item.category ? html`<span class="planner-palette-cat">${item.category}</span>` : raw("")}
+  </div>
+  <button type="button" class="planner-palette-add" data-palette-add="${id}"${added ? raw(" disabled") : raw("")}>${added ? t("planner.added") : t("planner.add")}</button>
+</div>`;
+  });
+}
+
+function plannerPlanListMarkup(c, plans) {
+  const { t } = c;
+  if (!plans.length) return html`<li class="planner-plans-empty">${t("planner.no_plans")}</li>`;
+  return plans.map((p) => html`<li>
+  <a href="/planner/${p.id}">${p.name}</a>
+  <span class="planner-plan-meta">${t("planner.plan_counts", { boxes: p.box_count || 0, items: p.item_count || 0 })} · ${t("planner.plan_updated", { when: p.updated_label || formatDateTime(c.lang, p.updated_at) })}</span>
+</li>`);
+}
+
+/** Planner page; `plan` is null for the empty starting board. */
+export function plannerPage(c, { plan = null, plans = [], palette = [] }) {
+  const { t } = c;
+  const boxes = plan ? plan.boxes : [];
+  const items = plan ? plan.items : [];
+  const onPlanIds = new Set(items.map((it) => it.item_id));
+  const planName = plan ? plan.name : t("planner.untitled");
+  const rootAttrs = [
+    ["untitled", t("planner.untitled")],
+    ["saving", t("planner.status_saving")],
+    ["saved", t("planner.status_saved")],
+    ["error", t("planner.status_error")],
+    ["conflict", t("planner.conflict")],
+    ["deleted", t("planner.deleted")],
+    ["already-in-plan", t("planner.err_already_in_plan")],
+    ["item-deleted", t("planner.err_item_deleted")],
+    ["box-not-found", t("planner.err_box_not_found")],
+    ["item-not-found", t("planner.err_item_not_found")],
+    ["name-required", t("planner.err_name_required")],
+    ["box-label-required", t("planner.err_box_label_required")],
+    ["save-failed", t("planner.err_save_failed")],
+    ["add", t("planner.add")],
+    ["added", t("planner.added")],
+    ["search-empty", t("planner.search_empty")],
+    ["search-error", t("planner.search_error")],
+    ["no-items", t("planner.no_items")],
+    ["box-default", t("planner.box_default")],
+    ["box-label", t("planner.box_label")],
+    ["remove-box", t("planner.remove_box")],
+    ["remove-item", t("planner.remove_item")],
+    ["delete-confirm", t("planner.delete_confirm")],
+    ["plan-counts", t("planner.plan_counts")],
+    ["plan-updated", t("planner.plan_updated")],
+    ["no-plans", t("planner.no_plans")],
+  ].map(([k, v]) => ` data-msg-${k}="${esc(v)}"`).join("");
+  const body = html`<section class="planner-app" data-planner-app data-plan-id="${plan ? plan.id : 0}" data-revision="${plan ? plan.revision : 0}"${raw(rootAttrs)}>
+${csrfField(c)}
+<div class="planner-head">
+  <div class="planner-title-row">
+    <label class="sr-only" for="plan-name">${t("planner.plan_name")}</label>
+    <input id="plan-name" class="planner-name" data-plan-name value="${planName}" maxlength="120" autocomplete="off">
+    <span class="planner-status" data-planner-status role="status" aria-live="polite"></span>
+  </div>
+  <div class="planner-toolbar" role="toolbar" aria-label="${t("planner.toolbar")}">
+    <button type="button" data-planner-new>${t("planner.new")}</button>
+    <button type="button" data-planner-open>${t("planner.open")}</button>
+    <button type="button" data-planner-rename>${t("planner.rename")}</button>
+    <button type="button" class="danger" data-planner-delete>${t("planner.delete")}</button>
+    <button type="button" data-planner-add-box>${t("planner.add_box")}</button>
+    <button type="button" data-planner-add-item>${t("planner.add_item")}</button>
+    <button type="button" data-planner-reload>${t("planner.reload")}</button>
+  </div>
+</div>
+<p class="hint planner-hint">${t("planner.hint")}</p>
+<div class="notice planner-conflict" data-planner-conflict hidden role="alert">
+  <p data-planner-conflict-text></p>
+  <div class="planner-conflict-actions">
+    <button type="button" data-planner-conflict-reload>${t("planner.reload")}</button>
+    <a href="/planner" data-planner-back hidden>${t("planner.back_plans")}</a>
+  </div>
+</div>
+<p class="notice planner-error" data-planner-error hidden role="alert"></p>
+<div class="planner-workspace">
+  <aside class="planner-palette" aria-label="${t("planner.palette")}">
+    <div class="planner-palette-head">
+      <h2>${t("planner.palette")}</h2>
+      <p class="hint">${t("planner.palette_hint")}</p>
+    </div>
+    <label class="planner-search-label" for="planner-search">${t("planner.search")}</label>
+    <input id="planner-search" class="planner-search" type="search" data-palette-search placeholder="${t("planner.search_placeholder")}" autocomplete="off">
+    <div class="planner-palette-list" data-palette-list>${plannerPaletteMarkup(c, palette, onPlanIds)}</div>
+    <p class="hint planner-palette-status" data-palette-status role="status" aria-live="polite"></p>
+  </aside>
+  <div class="planner-viewport" data-planner-viewport tabindex="0" aria-label="${t("planner.canvas")}">
+    <div class="planner-canvas" data-planner-canvas>
+      <div class="planner-board" data-planner-board>
+        ${boxes.map((box) => plannerBoxMarkup(c, box))}
+        ${items.map((item) => plannerCardMarkup(c, item))}
+      </div>
+    </div>
+    <div class="planner-zoombar" role="group" aria-label="${t("planner.zoom")}">
+      <button type="button" data-zoom-out aria-label="${t("planner.zoom_out")}">−</button>
+      <span class="planner-zoom-level" data-zoom-level>100%</span>
+      <button type="button" data-zoom-in aria-label="${t("planner.zoom_in")}">+</button>
+      <button type="button" data-zoom-fit>${t("planner.zoom_fit")}</button>
+      <button type="button" data-zoom-100>${t("planner.zoom_100")}</button>
+    </div>
+  </div>
+</div>
+<dialog class="planner-dialog" data-plan-dialog aria-labelledby="plan-dialog-title">
+  <div class="planner-dialog-head">
+    <h2 id="plan-dialog-title">${t("planner.plans_list")}</h2>
+    <button type="button" class="planner-dialog-close" data-plan-dialog-close aria-label="${t("planner.close")}">×</button>
+  </div>
+  <ul class="planner-plan-list" data-plan-list>${plannerPlanListMarkup(c, plans)}</ul>
+</dialog>
+<noscript><p class="notice">${t("planner.requires_js")}</p></noscript>
+</section>`;
+  return layout(c, { title: t("planner.title"), body, page: "planner", wide: true, planner: true });
+}
+
+export function plannerMissingPage(c) {
+  const { t } = c;
+  return layout(c, {
+    title: t("planner.not_found"),
+    page: "planner",
+    wide: true,
+    body: html`<h1>${t("planner.not_found")}</h1>
+<p>${t("planner.not_found_detail")}</p>
+<p><a href="/planner">${t("planner.back_plans")}</a></p>`,
+  });
+}
