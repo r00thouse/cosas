@@ -506,6 +506,31 @@
     });
   }
 
+  // §8.10: the header Menu button opens the grouped navigation dropdown.
+  function wireNavMenu() {
+    var toggle = document.querySelector("[data-nav-toggle]");
+    var menu = document.querySelector("[data-nav-menu]");
+    if (!toggle || !menu) return;
+    function setOpen(open) {
+      menu.hidden = !open;
+      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+    setOpen(false);
+    toggle.addEventListener("click", function () {
+      setOpen(menu.hidden);
+    });
+    document.addEventListener("click", function (ev) {
+      if (menu.hidden) return;
+      if (toggle.contains(ev.target) || menu.contains(ev.target)) return;
+      setOpen(false);
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Escape" || menu.hidden) return;
+      setOpen(false);
+      toggle.focus();
+    });
+  }
+
   // §8.4a: one checkbox ticks every row picker on the page.
   function wireBulk() {
     var all = document.querySelectorAll("[data-bulk-all]");
@@ -536,4 +561,5 @@
   wireCombo();
   wireRadioChips();
   wireBulk();
+  wireNavMenu();
 })();

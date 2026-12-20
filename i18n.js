@@ -25,6 +25,10 @@ export const STRINGS = {
   "nav.leases": { en: "Loans", es: "Préstamos" },
   "nav.events": { en: "Events", es: "Eventos" },
   "nav.audit": { en: "Audit", es: "Auditoría" },
+  "nav.menu": { en: "Menu", es: "Menú" },
+  "nav.cat.inventory": { en: "Inventory", es: "Inventario" },
+  "nav.cat.activity": { en: "Events and loans", es: "Eventos y préstamos" },
+  "nav.cat.admin": { en: "Administration", es: "Administración" },
 
   "auth.login_cta": {
     en: "Continue with Kanidm",

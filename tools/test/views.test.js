@@ -3,11 +3,27 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { makeT } from "../../i18n.js";
-import { registerPage, photoPanel, listPage, tokensPage } from "../../views.js";
+import { layout, registerPage, photoPanel, listPage, tokensPage } from "../../views.js";
 
 const ctx = (lang = "es") => ({
   t: makeT(lang), lang, session: { name: "a", role: "admin" }, member: true, admin: true, csrf: "x",
   asset: (p) => p, stickerUrl: (c) => `https://x/r/${c}`,
+});
+
+test("the header nav is a menu button with options grouped by category (§8.10)", () => {
+  const admin = String(layout(ctx("en"), { title: "x", body: "" }));
+  assert.match(admin, /<button class="nav-menu-toggle" type="button" aria-expanded="false" aria-controls="nav-menu" data-nav-toggle>Menu<\/button>/);
+  assert.match(admin, /data-nav-menu hidden/);
+  const labels = [...admin.matchAll(/class="nav-group-label"[^>]*>([^<]+)</g)].map((m) => m[1]);
+  assert.deepEqual(labels, ["Inventory", "Events and loans", "Administration"]);
+  const menu = admin.slice(admin.indexOf('class="nav-menu"'), admin.indexOf("</nav>"));
+  const hrefs = [...menu.matchAll(/<a[^>]*href="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(hrefs, ["/", "/add", "/events", "/leases", "/codes", "/export.csv", "/audit", "/admin/tokens"]);
+
+  const reader = String(layout({ ...ctx("en"), admin: false }, { title: "x", body: "", page: "events" }));
+  assert.match(reader, /aria-current="page">Events</);
+  assert.doesNotMatch(reader, /nav-add|\/codes|\/export\.csv|\/leases|\/audit|\/admin\/tokens/);
+  assert.match(reader, /Inventory<\/p>[\s\S]*href="\/"[\s\S]*Events and loans<\/p>/);
 });
 
 test("photo fields offer the rear camera and the file picker, both as name=photo (§8.8)", () => {

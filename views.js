@@ -43,6 +43,38 @@ export function layout(c, { title, body, page = "", cropper = false }) {
   // is the second half of Add; an item page lives under Items. Export is a download.
   const section = NAV_SECTION[page] || "";
   const current = (name) => (name === section ? raw(' aria-current="page"') : raw(""));
+  const navGroups = [
+    {
+      id: "inventory",
+      label: t("nav.cat.inventory"),
+      links: [
+        html`<a href="/"${current("home")}>${t("nav.home")}</a>`,
+        ...(admin ? [html`<a class="nav-add" href="/add"${current("add")}>${t("nav.add")}</a>`] : []),
+      ],
+    },
+    {
+      id: "activity",
+      label: t("nav.cat.activity"),
+      links: [
+        ...(member ? [html`<a href="/events"${current("events")}>${t("nav.events")}</a>`] : []),
+        ...(admin
+          ? [html`<a href="/leases"${current("leases")}>${t("nav.leases")}${c.overdueLeases ? html` <span class="badge bad">${c.overdueLeases}</span>` : raw("")}</a>`]
+          : []),
+      ],
+    },
+    {
+      id: "admin",
+      label: t("nav.cat.admin"),
+      links: admin
+        ? [
+            html`<a href="/codes"${current("codes")}>${t("nav.print")}</a>`,
+            html`<a href="/export.csv">${t("nav.export")}</a>`,
+            html`<a href="/audit"${current("audit")}>${t("nav.audit")}</a>`,
+            html`<a href="/admin/tokens"${current("tokens")}>${t("nav.tokens")}</a>`,
+          ]
+        : [],
+    },
+  ].filter((g) => g.links.length);
   return html`<!doctype html>
 <html lang="${lang}">
 <head>
@@ -62,10 +94,13 @@ ${cropper ? raw(`<link rel="stylesheet" href="${asset("/vendor/cropper.css")}">`
 <header class="top">
   <a class="brand" href="/">${t("app.title")}</a>
   <nav class="nav-main">
-    ${admin ? html`<a class="nav-add" href="/add"${current("add")}>${t("nav.add")}</a>` : raw("")}
-    <a href="/"${current("home")}>${t("nav.home")}</a>
-    ${member ? html`<a href="/events"${current("events")}>${t("nav.events")}</a>` : raw("")}
-    ${admin ? html`<a href="/codes"${current("codes")}>${t("nav.print")}</a><a href="/export.csv">${t("nav.export")}</a><a href="/leases"${current("leases")}>${t("nav.leases")}${c.overdueLeases ? html` <span class="badge bad">${c.overdueLeases}</span>` : raw("")}</a><a href="/audit"${current("audit")}>${t("nav.audit")}</a><a href="/admin/tokens"${current("tokens")}>${t("nav.tokens")}</a>` : raw("")}
+    <button class="nav-menu-toggle" type="button" aria-expanded="false" aria-controls="nav-menu" data-nav-toggle>${t("nav.menu")}</button>
+    <div class="nav-menu" id="nav-menu" data-nav-menu hidden>
+      ${navGroups.map((group) => html`<div class="nav-group" role="group" aria-labelledby="nav-group-${group.id}">
+        <p class="nav-group-label" id="nav-group-${group.id}">${group.label}</p>
+        <div class="nav-group-links">${group.links}</div>
+      </div>`)}
+    </div>
   </nav>
   <nav class="nav-account">
     ${member

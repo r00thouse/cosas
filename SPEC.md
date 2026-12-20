@@ -1351,8 +1351,11 @@ things, and later register each one by scanning it. Nothing is pre-registered â€
 breakpoint `@media (max-width: 40rem)`:
 
 - the header is two `<nav>`s: `.nav-account` (who, log out, language) beside the
-  brand, and `.nav-main` (Add, Items, Print, Export) under it as a two-column grid of
-  pills that wraps, never scrolls sideways;
+  brand, and `.nav-main`, a Menu button that opens a dropdown with every option
+  grouped by category (Inventory: Items, Add; Events and loans: Events, Loans;
+  Administration: Print stickers, Export CSV, Audit, API tokens). The button is
+  expanded/collapsed by `app.js` (`aria-expanded`), and the dropdown fits the phone
+  width without scrolling sideways;
 - the side gutter is thin (`--gutter: 0.625rem`) and panels run edge to edge (top and
   bottom rules only), so content gets the whole screen width; `.wrap` pads for
   `env(safe-area-inset-bottom)`;
@@ -1974,7 +1977,8 @@ this list â€” extend the list first, in the spec, if a page needs a new string):
 ```
 app.title, app.subtitle
 nav.home, nav.print, nav.login, nav.logout, nav.ui_lang, nav.export, nav.add,
-nav.tokens, nav.leases, nav.events, nav.audit
+nav.tokens, nav.leases, nav.events, nav.audit, nav.menu, nav.cat.inventory,
+nav.cat.activity, nav.cat.admin
 auth.login_cta, auth.must_login, auth.must_login_detail, auth.denied,
 auth.callback_error
 scan.public_title, scan.not_found, scan.not_found_detail, scan.revoked,

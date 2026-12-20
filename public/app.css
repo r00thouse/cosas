@@ -87,16 +87,40 @@ h2 { font-size: 1.05rem; margin: 0 0 0.6rem; }
 nav { display: flex; flex-wrap: wrap; align-items: center; }
 nav + nav { margin-left: 1rem; }
 nav form { display: inline; }
-.nav-main a {
-  text-decoration: none;
-  padding: 0.3rem 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: 999px;
+.nav-main { position: relative; order: 2; flex: 1 1 auto; }
+.nav-menu-toggle { padding: 0.3rem 0.75rem; border-radius: 999px; }
+.nav-menu {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 0.35rem);
+  left: 0;
+  min-width: 15rem;
+  padding: 0.45rem;
   background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
+}
+.nav-group + .nav-group { margin-top: 0.4rem; padding-top: 0.4rem; border-top: 1px solid var(--line); }
+.nav-group-label {
+  margin: 0 0 0.2rem;
+  padding: 0 0.55rem;
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.nav-group-links { display: flex; flex-direction: column; }
+.nav-main .nav-menu a {
+  display: block;
+  text-decoration: none;
+  padding: 0.35rem 0.55rem;
+  border-radius: 0.35rem;
+  color: var(--accent);
   white-space: nowrap;
 }
-.nav-main { order: 2; flex: 1 1 auto; }
-.nav-main > * + * { margin-left: 0.4rem; }
+.nav-main .nav-menu a:hover { background: var(--accent-soft); }
 .nav-account { order: 3; font-size: 0.9rem; }
 .nav-account > * + * { margin-left: 0.75rem; }
 .lang { display: inline-flex; }
@@ -495,14 +519,15 @@ nav .whoami .role-member { color: var(--muted); }
 /* §8.9: the Add shortcut is the one nav item a phone user looks for. */
 /* The page you are on is filled; Add keeps an accent outline so it is still the
    first thing a phone user sees, without looking selected everywhere. */
-.nav-main .nav-add { border-color: var(--accent); font-weight: 600; }
-.nav-main a[aria-current="page"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.nav-main .nav-add { font-weight: 600; }
+.nav-main .nav-menu a[aria-current="page"] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 
 /* Touch devices: every control is at least one finger tall (44 px). */
 @media (pointer: coarse) {
   button, .button, input, select, textarea { min-height: 2.75rem; }
   input[type="file"] { min-height: 2.75rem; }
   nav a, nav button.link { min-height: 2.75rem; display: inline-flex; align-items: center; }
+  .nav-main .nav-menu a { display: flex; align-items: center; }
   fieldset label.radio { min-height: 2.75rem; }
   .qty-controls button { min-width: 2.75rem; }
 }
@@ -515,14 +540,14 @@ nav .whoami .role-member { color: var(--muted); }
   .wrap { padding: 0.5rem var(--gutter) calc(2.5rem + env(safe-area-inset-bottom)); }
   .top { margin-bottom: 0.85rem; }
   .top nav + nav { margin-left: 0; }
-  .nav-main { display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem; }
-  .nav-main > * + * { margin-left: 0; }
-  .nav-main a { justify-content: center; text-align: center; min-width: 0; white-space: normal; padding: 0.3rem 0.5rem; }
   .top .brand { font-size: 1.4rem; }
-  /* Phone: brand, then who/language centered under it, then the menu grid. */
+  /* Phone: brand, then who/language centered under it, then the menu button. */
   .nav-account { order: 2; flex: 1 1 100%; justify-content: center; }
   .nav-account > * { margin: 0.125rem 0.3rem; }
-  .nav-main { order: 3; flex: 1 1 100%; }
+  .nav-main { order: 3; flex: 1 1 100%; display: block; }
+  .nav-menu-toggle { width: 100%; }
+  .nav-menu { left: 0; right: 0; min-width: 0; }
+  .nav-main .nav-menu a { white-space: normal; }
   h1 { font-size: 1.2rem; }
 
   .panel, .scanner, .notice {
