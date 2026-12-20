@@ -658,6 +658,7 @@ nav .whoami .role-member { color: var(--muted); }
   max-height: calc(100vh - 13rem);
   overflow: auto;
 }
+.planner-palette.drop-target { background: var(--accent-soft-strong); outline: 2px dashed var(--accent); outline-offset: -2px; }
 .planner-palette-head h2 { margin: 0 0 0.25rem; }
 .planner-palette-head .hint { margin: 0 0 0.4rem; }
 .planner-search-label { margin-top: 0.35rem; }
@@ -668,7 +669,9 @@ nav .whoami .role-member { color: var(--muted); }
   align-items: center;
   padding: 0.45rem 0;
   border-bottom: 1px solid var(--line);
+  cursor: grab;
 }
+.planner-palette-row.row-dragging { opacity: 0.4; }
 .planner-palette-thumb {
   flex: 0 0 2.75rem;
   width: 2.75rem;
@@ -681,7 +684,9 @@ nav .whoami .role-member { color: var(--muted); }
   align-items: center;
   justify-content: center;
   color: var(--muted);
+  touch-action: none;
 }
+.planner-palette-thumb.planner-photo-gallery { cursor: zoom-in; }
 .planner-palette-thumb svg { width: 1.6rem; height: 1.6rem; }
 .planner-palette-text { flex: 1 1 auto; min-width: 0; margin-right: 0.4rem; display: flex; flex-direction: column; }
 .planner-palette-name, .planner-palette-code, .planner-palette-cat {
@@ -733,7 +738,39 @@ nav .whoami .role-member { color: var(--muted); }
   z-index: 1;
 }
 .planner-box.dragging, .planner-card.dragging { z-index: 12; box-shadow: 0 8px 22px rgb(0 0 0 / 22%); user-select: none; -webkit-user-select: none; }
+.planner-card.drag-away { opacity: 0.3; }
 .planner-box.drop-target { background: var(--accent-soft-strong); }
+.planner-drag-active { user-select: none; -webkit-user-select: none; }
+.planner-drag-ghost {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  max-width: 14rem;
+  padding: 0.3rem 0.55rem;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 22px rgb(0 0 0 / 28%);
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  opacity: 0.94;
+}
+.planner-drag-ghost-thumb {
+  width: 2rem;
+  height: 2rem;
+  margin-right: 0.4rem;
+  border-radius: 0.3rem;
+  background: var(--accent-soft);
+  object-fit: cover;
+}
+.planner-drag-ghost-name {
+  font-size: 0.8rem;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .planner-box-header {
   height: 36px;
   display: flex;
@@ -805,9 +842,9 @@ nav .whoami .role-member { color: var(--muted); }
   object-fit: cover;
   background: var(--accent-soft);
   color: var(--muted);
-  pointer-events: none;
 }
-.planner-card-photo-empty { display: flex; align-items: center; justify-content: center; }
+.planner-card-photo.planner-photo-gallery { cursor: zoom-in; }
+.planner-card-photo-empty { display: flex; align-items: center; justify-content: center; pointer-events: none; }
 .planner-card-photo-empty svg { width: 2.2rem; height: 2.2rem; }
 .planner-card-info { flex: 0 0 auto; padding: 0.25rem 0.45rem 0.3rem; line-height: 1.2; }
 .planner-card-name { display: block; font-size: 0.78rem; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -852,6 +889,40 @@ nav .whoami .role-member { color: var(--muted); }
   color: var(--fg);
 }
 .planner-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.planner-gallery-dialog { width: 48rem; }
+.planner-gallery-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.5rem;
+  background: #111;
+}
+.planner-gallery-img {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  min-width: 0;
+  object-fit: contain;
+}
+.planner-gallery-nav {
+  flex: 0 0 auto;
+  margin: 0 0.4rem;
+  padding: 0.35rem 0.55rem;
+  min-height: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 88%);
+  color: #111;
+  font-size: 1.7rem;
+  line-height: 1;
+}
+.planner-gallery-count {
+  margin: 0;
+  padding: 0.45rem 0.9rem;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
 .planner-dialog-head { display: flex; align-items: center; justify-content: space-between; padding: 0.65rem 0.9rem; border-bottom: 1px solid var(--line); }
 .planner-dialog-head h2 { margin: 0; }
 .planner-dialog-close { border: 0; background: transparent; font-size: 1.4rem; line-height: 1; padding: 0.2rem 0.45rem; }

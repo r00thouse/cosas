@@ -557,8 +557,8 @@ export const STRINGS = {
   "planner.plan_updated": { en: "Updated {when}", es: "Actualizado {when}" },
   "planner.plan_name": { en: "Plan name", es: "Nombre del plan" },
   "planner.hint": {
-    en: "Drag cards to place them in a box. Drag a box header to move it and its corner to resize it.",
-    es: "Arrastra las cosas para ponerlas en una caja. Arrastra la cabecera de una caja para moverla y su esquina para cambiar el tamaño.",
+    en: "Drag cards to place them in a box, or drop a card on Inventory to take it off the plan. Drag a box header to move it and its corner to resize it.",
+    es: "Arrastra las cosas para ponerlas en una caja o suéltalas en Inventario para quitarlas del plan. Arrastra la cabecera de una caja para moverla y su esquina para cambiar el tamaño.",
   },
   "planner.requires_js": {
     en: "Editing the planner needs JavaScript. Saved boxes and cards are shown on the board.",
@@ -591,8 +591,8 @@ export const STRINGS = {
   "planner.remove_item": { en: "Remove from plan", es: "Quitar del plan" },
   "planner.palette": { en: "Inventory", es: "Inventario" },
   "planner.palette_hint": {
-    en: "Search items and add them to the board.",
-    es: "Busca cosas y agrégalas al tablero.",
+    en: "Search items, drag them to the board or use Add.",
+    es: "Busca cosas, arrástralas al tablero o usa Agregar.",
   },
   "planner.search": { en: "Search items", es: "Buscar cosas" },
   "planner.search_placeholder": { en: "Name, code or place", es: "Nombre, código o lugar" },
@@ -601,6 +601,10 @@ export const STRINGS = {
   "planner.no_items": { en: "No items yet.", es: "Todavía no hay cosas." },
   "planner.add": { en: "Add", es: "Agregar" },
   "planner.added": { en: "On plan", es: "En el plan" },
+  "planner.gallery_view": { en: "View photos", es: "Ver fotos" },
+  "planner.gallery_prev": { en: "Previous photo", es: "Foto anterior" },
+  "planner.gallery_next": { en: "Next photo", es: "Siguiente foto" },
+  "planner.gallery_count": { en: "{current} / {total}", es: "{current} / {total}" },
   "planner.zoom": { en: "Zoom", es: "Zoom" },
   "planner.zoom_in": { en: "Zoom in", es: "Acercar" },
   "planner.zoom_out": { en: "Zoom out", es: "Alejar" },

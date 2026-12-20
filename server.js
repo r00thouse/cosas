@@ -669,12 +669,21 @@ export function createApp(cfg, { db, oidc, storage: providedStorage, now = () =>
 
   async function plannerPhotoState(c, items) {
     const present = await storage.list();
+    const byItem = store.photosByItem();
     const heads = store.photoHeads();
     return items.map((it) => {
       const itemId = it.item_id ?? it.id;
+      const photos = [];
+      const all = byItem.get(itemId) || [];
+      for (const p of all) {
+        if (present.has(p.name)) photos.push(c.photoUrl(p.name, it.code, p.id));
+      }
       const head = heads.get(itemId);
-      const photo_url = head && present.has(head.name) ? c.photoUrl(head.name, it.code, head.id) : "";
-      return { ...it, item_id: itemId, photo_url };
+      if (!photos.length && head && present.has(head.name)) {
+        photos.push(c.photoUrl(head.name, it.code, head.id));
+      }
+      const photo_url = photos[0] || "";
+      return { ...it, item_id: itemId, photo_url, photos };
     });
   }
 

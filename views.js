@@ -1449,9 +1449,16 @@ export function sheetSvg(stickers, { host }) {
 
 // -------------------------------------------------------------- planner (§8.17)
 
+function plannerPhotos(item) {
+  if (Array.isArray(item.photos) && item.photos.length) return item.photos;
+  return item.photo_url ? [item.photo_url] : [];
+}
+
 function plannerCardPhoto(c, item) {
-  if (item.photo_url) {
-    return html`<img class="planner-card-photo" src="${item.photo_url}" alt="" draggable="false" loading="lazy">`;
+  const photos = plannerPhotos(item);
+  if (photos.length) {
+    const title = photos.length > 1 ? c.t("planner.gallery_view") : "";
+    return html`<img class="planner-card-photo${photos.length > 1 ? " planner-photo-gallery" : ""}" src="${photos[0]}" alt="" draggable="false" loading="lazy" title="${title}">`;
   }
   const label = c.t("list.photo_placeholder");
   return html`<span class="planner-card-photo planner-card-photo-empty" role="img" aria-label="${label}" title="${label}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg></span>`;
@@ -1470,7 +1477,8 @@ function plannerBoxMarkup(c, box) {
 
 function plannerCardMarkup(c, item) {
   const { t } = c;
-  return html`<div class="planner-card" data-plan-item data-plan-item-id="${item.id}" data-item-id="${item.item_id}" data-box-id="${item.box_id ?? ""}" data-x="${item.x}" data-y="${item.y}" data-code="${item.code}" data-name="${item.name}" data-photo="${item.photo_url || ""}">
+  const photos = plannerPhotos(item);
+  return html`<div class="planner-card" data-plan-item data-plan-item-id="${item.id}" data-item-id="${item.item_id}" data-box-id="${item.box_id ?? ""}" data-x="${item.x}" data-y="${item.y}" data-code="${item.code}" data-name="${item.name}" data-photo="${photos[0] || ""}" data-photos="${JSON.stringify(photos)}">
   ${plannerCardPhoto(c, item)}
   <div class="planner-card-info"><span class="planner-card-name">${item.name || item.code}</span><span class="planner-card-code">${item.code}</span></div>
   <button type="button" class="planner-card-remove" data-card-remove aria-label="${t("planner.remove_item")}">×</button>
@@ -1483,10 +1491,12 @@ function plannerPaletteMarkup(c, items, onPlanIds) {
   return items.map((item) => {
     const id = item.item_id ?? item.id;
     const added = onPlanIds.has(id);
-    const thumb = item.photo_url
-      ? html`<img class="planner-palette-thumb" src="${item.photo_url}" alt="" loading="lazy">`
+    const photos = plannerPhotos(item);
+    const thumbTitle = photos.length > 1 ? t("planner.gallery_view") : "";
+    const thumb = photos.length
+      ? html`<img class="planner-palette-thumb${photos.length > 1 ? " planner-photo-gallery" : ""}" src="${photos[0]}" alt="" draggable="false" loading="lazy" title="${thumbTitle}">`
       : html`<span class="planner-palette-thumb planner-palette-thumb-empty" role="img" aria-label="${t("list.photo_placeholder")}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg></span>`;
-    return html`<div class="planner-palette-row" data-palette-row>
+    return html`<div class="planner-palette-row" data-palette-row data-photos="${JSON.stringify(photos)}">
   ${thumb}
   <div class="planner-palette-text">
     <strong class="planner-palette-name">${item.name || item.code}</strong>
@@ -1541,6 +1551,10 @@ export function plannerPage(c, { plan = null, plans = [], palette = [] }) {
     ["plan-counts", t("planner.plan_counts")],
     ["plan-updated", t("planner.plan_updated")],
     ["no-plans", t("planner.no_plans")],
+    ["gallery-view", t("planner.gallery_view")],
+    ["gallery-prev", t("planner.gallery_prev")],
+    ["gallery-next", t("planner.gallery_next")],
+    ["gallery-count", t("planner.gallery_count")],
   ].map(([k, v]) => ` data-msg-${k}="${esc(v)}"`).join("");
   const body = html`<section class="planner-app" data-planner-app data-plan-id="${plan ? plan.id : 0}" data-revision="${plan ? plan.revision : 0}"${raw(rootAttrs)}>
 ${csrfField(c)}
@@ -1602,6 +1616,18 @@ ${csrfField(c)}
     <button type="button" class="planner-dialog-close" data-plan-dialog-close aria-label="${t("planner.close")}">×</button>
   </div>
   <ul class="planner-plan-list" data-plan-list>${plannerPlanListMarkup(c, plans)}</ul>
+</dialog>
+<dialog class="planner-dialog planner-gallery-dialog" data-gallery-dialog aria-labelledby="gallery-dialog-title">
+  <div class="planner-dialog-head">
+    <h2 id="gallery-dialog-title" data-gallery-title></h2>
+    <button type="button" class="planner-dialog-close" data-gallery-close aria-label="${t("planner.close")}">×</button>
+  </div>
+  <div class="planner-gallery-stage">
+    <button type="button" class="planner-gallery-nav" data-gallery-prev aria-label="${t("planner.gallery_prev")}">‹</button>
+    <img class="planner-gallery-img" data-gallery-img alt="">
+    <button type="button" class="planner-gallery-nav" data-gallery-next aria-label="${t("planner.gallery_next")}">›</button>
+  </div>
+  <p class="planner-gallery-count" data-gallery-count></p>
 </dialog>
 <noscript><p class="notice">${t("planner.requires_js")}</p></noscript>
 </section>`;

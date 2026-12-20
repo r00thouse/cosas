@@ -1656,6 +1656,11 @@ test("planner: a member builds a plan with autosaves and stale writes are refuse
   assert.equal((await anon("/planner")).status, 403, "the planner needs a signed-in member");
   const admin = await login("admin");
   const code = await registerItem(admin, { name: "Monitor de taller", category: "video", location: "Shelf P" });
+  const itemToken = csrfOf(await admin(`/r/${code}`));
+  for (let i = 0; i < 2; i += 1) {
+    const upload = await admin(`/r/${code}/photo`, form({ _csrf: itemToken, photo_data: `data:image/png;base64,${PNG.toString("base64")}` }));
+    assert.equal(upload.status, 302);
+  }
   const member = await login("member");
   const page = await member("/planner");
   assert.equal(page.status, 200);
@@ -1669,6 +1674,12 @@ test("planner: a member builds a plan with autosaves and stale writes are refuse
   assert.equal(found.total, 1);
   const item = found.items[0];
   assert.equal(item.code.toLowerCase(), code);
+  assert.equal(item.photos.length, 2, "search results carry every photo");
+  assert.match(item.photo_url, new RegExp(`/photo/${code}/`), "and keep the main photo");
+
+  const plannerPage = await member("/planner");
+  assert.match(plannerPage.text, /data-gallery-dialog/, "the photo viewer is rendered on the planner");
+  assert.match(plannerPage.text, /data-gallery-img/, "with an image stage");
 
   const created = await member("/planner/new", {
     method: "POST",
@@ -1702,6 +1713,8 @@ test("planner: a member builds a plan with autosaves and stale writes are refuse
   assert.equal(detail.status, 200);
   assert.match(detail.text, /Feria/);
   assert.match(detail.text, /Monitor de taller/);
+  assert.match(detail.text, /class="planner-card-photo planner-photo-gallery"/, "the card photo opens the gallery");
+  assert.match(detail.text, /data-photos="\[/, "the card carries all its photo URLs");
   const plans = JSON.parse((await member("/planner/api/plans")).text).plans;
   assert.ok(plans.some((p) => p.id === plan.id && p.item_count === 1));
 

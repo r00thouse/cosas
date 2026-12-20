@@ -32,12 +32,20 @@
   var conflictText = root.querySelector("[data-planner-conflict-text]");
   var conflictReload = root.querySelector("[data-planner-conflict-reload]");
   var backLink = root.querySelector("[data-planner-back]");
+  var palette = root.querySelector(".planner-palette");
   var paletteList = root.querySelector("[data-palette-list]");
   var paletteSearch = root.querySelector("[data-palette-search]");
   var paletteStatus = root.querySelector("[data-palette-status]");
   var zoomLevel = root.querySelector("[data-zoom-level]");
   var dialog = root.querySelector("[data-plan-dialog]");
   var planListEl = root.querySelector("[data-plan-list]");
+  var galleryDialog = root.querySelector("[data-gallery-dialog]");
+  var galleryImg = root.querySelector("[data-gallery-img]");
+  var galleryTitle = root.querySelector("[data-gallery-title]");
+  var galleryCount = root.querySelector("[data-gallery-count]");
+  var galleryPrev = root.querySelector("[data-gallery-prev]");
+  var galleryNext = root.querySelector("[data-gallery-next]");
+  var galleryClose = root.querySelector("[data-gallery-close]");
   var csrfInput = root.querySelector('input[name="_csrf"]');
   var csrf = csrfInput ? csrfInput.value : "";
 
@@ -75,6 +83,41 @@
     return null;
   }
 
+  // ---------------------------------------------------------- photos / state
+
+  function cleanPhotos(list) {
+    var out = [];
+    if (!list || !list.length) return out;
+    for (var i = 0; i < list.length; i++) {
+      if (typeof list[i] === "string" && list[i]) out.push(list[i]);
+    }
+    return out;
+  }
+
+  function normalizePhotos(obj) {
+    var out = cleanPhotos(obj && obj.photos);
+    if (!out.length && obj && obj.photo_url) out.push(obj.photo_url);
+    return out;
+  }
+
+  function parsePhotosAttr(el) {
+    if (!el) return [];
+    var out = [];
+    var raw = el.getAttribute("data-photos");
+    if (raw) {
+      try {
+        out = cleanPhotos(JSON.parse(raw));
+      } catch (err) {
+        out = [];
+      }
+    }
+    if (!out.length) {
+      var one = el.getAttribute("data-photo") || "";
+      if (one) out.push(one);
+    }
+    return out;
+  }
+
   // ------------------------------------------------------------- initial DOM
 
   function parseInitialState() {
@@ -96,6 +139,8 @@
       var c = cardEls[j];
       var img = c.querySelector(".planner-card-photo");
       var photo = img && img.tagName === "IMG" ? img.getAttribute("src") || "" : "";
+      var photos = parsePhotosAttr(c);
+      if (!photos.length && photo) photos = [photo];
       var nameEl = c.querySelector(".planner-card-name");
       var codeEl = c.querySelector(".planner-card-code");
       var boxAttr = c.getAttribute("data-box-id");
@@ -107,7 +152,8 @@
         y: Number(c.getAttribute("data-y")) || 0,
         code: c.getAttribute("data-code") || (codeEl ? codeEl.textContent : ""),
         name: c.getAttribute("data-name") || (nameEl ? nameEl.textContent : ""),
-        photo_url: photo,
+        photo_url: photos[0] || "",
+        photos: photos,
       });
     }
   }
@@ -116,6 +162,11 @@
     var btn = row.querySelector("[data-palette-add]");
     if (!btn) return null;
     var img = row.querySelector("img.planner-palette-thumb");
+    var photos = parsePhotosAttr(row);
+    if (!photos.length && img) {
+      var src = img.getAttribute("src") || "";
+      if (src) photos = [src];
+    }
     var nameEl = row.querySelector(".planner-palette-name");
     var codeEl = row.querySelector(".planner-palette-code");
     var catEl = row.querySelector(".planner-palette-cat");
@@ -124,7 +175,8 @@
       name: nameEl ? nameEl.textContent : "",
       code: codeEl ? codeEl.textContent : "",
       category: catEl ? catEl.textContent : "",
-      photo_url: img ? img.getAttribute("src") || "" : "",
+      photo_url: photos[0] || "",
+      photos: photos,
     };
   }
 
@@ -139,12 +191,14 @@
   }
 
   function normalizePaletteItem(item) {
+    var photos = normalizePhotos(item);
     return {
       id: Number(item.id || item.item_id),
       name: item.name || "",
       code: item.code || "",
       category: item.category || "",
-      photo_url: item.photo_url || "",
+      photo_url: photos[0] || "",
+      photos: photos,
     };
   }
 
@@ -167,6 +221,7 @@
     }
     for (i = 0; i < rawItems.length; i++) {
       var it = rawItems[i];
+      var photos = normalizePhotos(it);
       items.push({
         id: Number(it.id),
         item_id: Number(it.item_id),
@@ -175,7 +230,8 @@
         y: Number(it.y) || 0,
         code: it.code || "",
         name: it.name || "",
-        photo_url: it.photo_url || "",
+        photo_url: photos[0] || "",
+        photos: photos,
       });
     }
     return {
@@ -335,6 +391,7 @@
   }
 
   function buildCard(it) {
+    var photos = normalizePhotos(it);
     var el = document.createElement("div");
     el.className = "planner-card";
     el.setAttribute("data-plan-item", "");
@@ -345,17 +402,19 @@
     el.setAttribute("data-y", String(it.y));
     el.setAttribute("data-code", it.code);
     el.setAttribute("data-name", it.name);
-    el.setAttribute("data-photo", it.photo_url || "");
+    el.setAttribute("data-photo", photos[0] || "");
+    el.setAttribute("data-photos", JSON.stringify(photos));
     el.style.left = it.x + "px";
     el.style.top = it.y + "px";
 
-    if (it.photo_url) {
+    if (photos.length) {
       var img = document.createElement("img");
-      img.className = "planner-card-photo";
-      img.src = it.photo_url;
+      img.className = "planner-card-photo" + (photos.length > 1 ? " planner-photo-gallery" : "");
+      img.src = photos[0];
       img.alt = "";
       img.draggable = false;
       img.loading = "lazy";
+      if (photos.length > 1) img.title = msg("gallery-view");
       el.appendChild(img);
     } else {
       el.appendChild(photoPlaceholder("card"));
@@ -404,16 +463,20 @@
     for (var i = 0; i < state.items.length; i++) inPlan[state.items[i].item_id] = true;
     for (var j = 0; j < paletteItems.length; j++) {
       var item = paletteItems[j];
+      var photos = normalizePhotos(item);
       var row = document.createElement("div");
       row.className = "planner-palette-row";
       row.setAttribute("data-palette-row", "");
+      row.setAttribute("data-photos", JSON.stringify(photos));
 
-      if (item.photo_url) {
+      if (photos.length) {
         var img = document.createElement("img");
-        img.className = "planner-palette-thumb";
-        img.src = item.photo_url;
+        img.className = "planner-palette-thumb" + (photos.length > 1 ? " planner-photo-gallery" : "");
+        img.src = photos[0];
         img.alt = "";
+        img.draggable = false;
         img.loading = "lazy";
+        if (photos.length > 1) img.title = msg("gallery-view");
         row.appendChild(img);
       } else {
         row.appendChild(photoPlaceholder("palette"));
@@ -484,7 +547,8 @@
     root.setAttribute("data-plan-id", String(state.id));
     root.setAttribute("data-revision", String(state.revision));
     if (nameInput && document.activeElement !== nameInput) nameInput.value = state.name;
-    renderPalette();
+    if (drag && drag.kind === "palette") renderDeferred = true;
+    else renderPalette();
     deferOrRender();
   }
 
@@ -612,6 +676,8 @@
   // ------------------------------------------------------------------ drag
 
   var drag = null;
+  var dragGhost = null;
+  var suppressClick = false;
   var zoom = 1;
 
   function findCardEl(id) {
@@ -625,6 +691,7 @@
   function clearDropHighlight() {
     var els = board.querySelectorAll(".drop-target");
     for (var i = 0; i < els.length; i++) els[i].classList.remove("drop-target");
+    if (palette) palette.classList.remove("drop-target");
   }
 
   function boxAtPoint(cx, cy) {
@@ -646,13 +713,80 @@
     }
   }
 
-  function bindDrag(e) {
-    if (e.preventDefault) e.preventDefault();
-    try {
-      board.setPointerCapture(e.pointerId);
-    } catch (err) {
-      // Old browsers without pointer capture still receive window events.
+  function insideRect(rect, x, y) {
+    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  }
+
+  function isOverPalette(x, y) {
+    if (!palette) return false;
+    return insideRect(palette.getBoundingClientRect(), x, y);
+  }
+
+  function isOverViewport(x, y) {
+    return insideRect(viewport.getBoundingClientRect(), x, y);
+  }
+
+  function boardPointAt(x, y) {
+    var rect = canvas.getBoundingClientRect();
+    return {
+      x: (x - rect.left) / zoom,
+      y: (y - rect.top) / zoom,
+    };
+  }
+
+  function showDragGhost(photos, name, code, x, y) {
+    if (!dragGhost) {
+      dragGhost = document.createElement("div");
+      dragGhost.className = "planner-drag-ghost";
+      dragGhost.setAttribute("aria-hidden", "true");
+      var list = cleanPhotos(photos);
+      if (list.length) {
+        var img = document.createElement("img");
+        img.className = "planner-drag-ghost-thumb";
+        img.src = list[0];
+        img.alt = "";
+        img.draggable = false;
+        dragGhost.appendChild(img);
+      }
+      var label = document.createElement("span");
+      label.className = "planner-drag-ghost-name";
+      label.textContent = name || code || "";
+      dragGhost.appendChild(label);
+      document.body.appendChild(dragGhost);
     }
+    dragGhost.style.left = x + "px";
+    dragGhost.style.top = y + "px";
+  }
+
+  function removeDragGhost() {
+    if (dragGhost && dragGhost.parentNode) dragGhost.parentNode.removeChild(dragGhost);
+    dragGhost = null;
+  }
+
+  function markDragStarted(e) {
+    if (!drag) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      if (e.preventDefault) e.preventDefault();
+      root.classList.add("planner-drag-active");
+      if (drag.captureEl && drag.pointerId !== undefined) {
+        try {
+          drag.captureEl.setPointerCapture(drag.pointerId);
+        } catch (err) {
+          // Old browsers without pointer capture still receive window events.
+        }
+      }
+    }
+  }
+
+  function suppressNextClick() {
+    suppressClick = true;
+    window.setTimeout(function () {
+      suppressClick = false;
+    }, 0);
+  }
+
+  function bindDrag(e) {
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerUp);
@@ -680,6 +814,9 @@
         x: item.x,
         y: item.y,
         moved: false,
+        overPalette: false,
+        pointerId: e.pointerId,
+        captureEl: board,
       };
       cardEl.classList.add("dragging");
       bindDrag(e);
@@ -703,6 +840,8 @@
         w: boxR.w,
         h: boxR.h,
         moved: false,
+        pointerId: e.pointerId,
+        captureEl: board,
       };
       boxElR.classList.add("dragging");
       bindDrag(e);
@@ -728,6 +867,8 @@
         x: boxM.x,
         y: boxM.y,
         moved: false,
+        pointerId: e.pointerId,
+        captureEl: board,
       };
       boxElM.classList.add("dragging");
       bindDrag(e);
@@ -736,13 +877,32 @@
 
   function onPointerMove(e) {
     if (!drag) return;
-    if (e.preventDefault) e.preventDefault();
+    if (drag.kind === "palette") {
+      onPaletteDragMove(e);
+      return;
+    }
     var dx = (e.clientX - drag.startX) / zoom;
     var dy = (e.clientY - drag.startY) / zoom;
     if (!drag.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
-    drag.moved = true;
+    markDragStarted(e);
+    if (e.preventDefault) e.preventDefault();
 
     if (drag.kind === "card") {
+      if (isOverPalette(e.clientX, e.clientY)) {
+        drag.overPalette = true;
+        drag.el.classList.add("drag-away");
+        clearDropHighlight();
+        if (palette) palette.classList.add("drop-target");
+        var awayItem = findItem(drag.id);
+        if (awayItem) {
+          showDragGhost(awayItem.photos, awayItem.name, awayItem.code, e.clientX, e.clientY);
+        }
+        return;
+      }
+      drag.overPalette = false;
+      drag.el.classList.remove("drag-away");
+      removeDragGhost();
+      if (palette) palette.classList.remove("drop-target");
       var x = clamp(Math.round(drag.origX + dx), 0, P.W - P.CARD_W);
       var y = clamp(Math.round(drag.origY + dy), 0, P.H - P.CARD_H);
       drag.x = x;
@@ -823,43 +983,137 @@
     }
   }
 
+  function onPaletteDragMove(e) {
+    if (!drag) return;
+    var dx = e.clientX - drag.startX;
+    var dy = e.clientY - drag.startY;
+    if (!drag.moved && Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
+    markDragStarted(e);
+    if (e.preventDefault) e.preventDefault();
+    if (drag.row) drag.row.classList.add("row-dragging");
+    showDragGhost(drag.photos, drag.name, drag.code, e.clientX, e.clientY);
+    if (isOverViewport(e.clientX, e.clientY)) {
+      var p = boardPointAt(e.clientX, e.clientY);
+      var px = clamp(p.x, 0, P.W);
+      var py = clamp(p.y, 0, P.H);
+      drag.overBoard = true;
+      highlightDrop(px, py);
+    } else {
+      drag.overBoard = false;
+      clearDropHighlight();
+    }
+  }
+
+  function finishPaletteDrag(d, e, cancelled) {
+    if (d.row) d.row.classList.remove("row-dragging");
+    removeDragGhost();
+    clearDropHighlight();
+    if (d.moved) suppressNextClick();
+    if (d.moved && !cancelled && !stopped && isOverViewport(e.clientX, e.clientY)) {
+      var p = boardPointAt(e.clientX, e.clientY);
+      var px = clamp(p.x, 0, P.W);
+      var py = clamp(p.y, 0, P.H);
+      var x = clamp(Math.round(px - P.CARD_W / 2), 0, P.W - P.CARD_W);
+      var y = clamp(Math.round(py - P.CARD_H / 2), 0, P.H - P.CARD_H);
+      var box = boxAtPoint(px, py);
+      var boxId = box ? box.id : null;
+      mutate(
+        "add_item",
+        { item_id: d.id, box_id: boxId, x: x, y: y },
+        "add_item:" + d.id,
+        {
+          onError: function () {
+            renderPalette();
+          },
+        },
+      );
+    }
+    if (renderDeferred) {
+      renderDeferred = false;
+      renderPalette();
+      renderBoard();
+    } else if (!d.moved) {
+      flushDeferred();
+    }
+  }
+
   function onPointerUp(e) {
     if (!drag) return;
     var d = drag;
     drag = null;
-    try {
-      board.releasePointerCapture(e.pointerId);
-    } catch (err) {
-      // Already released.
+    var cancelled = e.type === "pointercancel";
+    if (d.captureEl && d.pointerId !== undefined) {
+      try {
+        d.captureEl.releasePointerCapture(d.pointerId);
+      } catch (err) {
+        // Already released.
+      }
     }
     window.removeEventListener("pointermove", onPointerMove);
     window.removeEventListener("pointerup", onPointerUp);
     window.removeEventListener("pointercancel", onPointerUp);
+    root.classList.remove("planner-drag-active");
     if (d.el) d.el.classList.remove("dragging");
 
+    if (d.kind === "palette") {
+      finishPaletteDrag(d, e, cancelled);
+      return;
+    }
+
+    clearDropHighlight();
+    removeDragGhost();
+    if (d.el) d.el.classList.remove("drag-away");
+    if (d.moved) suppressNextClick();
+
     if (d.kind === "card") {
-      clearDropHighlight();
+      if (cancelled) {
+        flushDeferred();
+        return;
+      }
+      if (d.moved && !stopped && isOverPalette(e.clientX, e.clientY)) {
+        mutate("remove_item", { plan_item_id: d.id }, "remove_item:" + d.id, {
+          onError: function () {
+            renderBoard();
+          },
+        });
+        return;
+      }
       if (d.moved && !stopped) {
-        var box = boxAtPoint(d.x + P.CARD_W / 2, d.y + P.CARD_H / 2);
+        var x = clamp(Math.round(d.origX + (e.clientX - d.startX) / zoom), 0, P.W - P.CARD_W);
+        var y = clamp(Math.round(d.origY + (e.clientY - d.startY) / zoom), 0, P.H - P.CARD_H);
+        d.x = x;
+        d.y = y;
+        var box = boxAtPoint(x + P.CARD_W / 2, y + P.CARD_H / 2);
         var boxId = box ? box.id : null;
         var item = findItem(d.id);
-        if (item) item.box_id = boxId;
+        if (item) {
+          item.box_id = boxId;
+          item.x = x;
+          item.y = y;
+        }
+        var cardEl = findCardEl(d.id);
+        if (cardEl) {
+          cardEl.style.left = x + "px";
+          cardEl.style.top = y + "px";
+          cardEl.setAttribute("data-x", String(x));
+          cardEl.setAttribute("data-y", String(y));
+        }
         mutate(
           "move_item",
-          { plan_item_id: d.id, box_id: boxId, x: d.x, y: d.y },
+          { plan_item_id: d.id, box_id: boxId, x: x, y: y },
           "move_item:" + d.id,
         );
       } else {
         flushDeferred();
       }
     } else if (d.kind === "movebox") {
-      if (d.moved && !stopped) {
+      if (d.moved && !cancelled && !stopped) {
         mutate("move_box", { box_id: d.id, x: d.x, y: d.y }, "move_box:" + d.id);
       } else {
         flushDeferred();
       }
     } else if (d.kind === "resize") {
-      if (d.moved && !stopped) {
+      if (d.moved && !cancelled && !stopped) {
         mutate("resize_box", { box_id: d.id, w: d.w, h: d.h }, "resize_box:" + d.id);
       } else {
         flushDeferred();
@@ -873,8 +1127,21 @@
 
   board.addEventListener("click", function (e) {
     if (stopped) return;
+    if (suppressClick) return;
     var target = e.target;
     if (!target || !target.closest) return;
+
+    var photo = target.closest("img.planner-card-photo");
+    if (photo) {
+      var photoCard = photo.closest("[data-plan-item]");
+      if (photoCard) {
+        var photos = parsePhotosAttr(photoCard);
+        if (photos.length > 1) {
+          openGallery(photos, photoCard.getAttribute("data-name") || photoCard.getAttribute("data-code") || "", 0);
+        }
+      }
+      return;
+    }
 
     var cardRemove = target.closest("[data-card-remove]");
     if (cardRemove) {
@@ -966,9 +1233,63 @@
     });
   }
 
-  paletteList.addEventListener("click", function (e) {
+  function onPalettePointerDown(e) {
+    if (stopped || drag || (e.button !== undefined && e.button !== 0)) return;
     var target = e.target;
     if (!target || !target.closest) return;
+    if (target.closest("button, input, textarea, select, a")) return;
+    var row = target.closest("[data-palette-row]");
+    if (!row) return;
+    var btn = row.querySelector("[data-palette-add]");
+    if (!btn || btn.disabled) return;
+    var thumb = target.closest(".planner-palette-thumb");
+    if ((e.pointerType === "touch" || e.pointerType === "pen") && !thumb) return;
+    var id = Number(btn.getAttribute("data-palette-add"));
+    var item = null;
+    for (var i = 0; i < paletteItems.length; i++) {
+      if (paletteItems[i].id === id) {
+        item = paletteItems[i];
+        break;
+      }
+    }
+    if (!item) item = parsePaletteRow(row);
+    if (!item) return;
+    drag = {
+      kind: "palette",
+      id: id,
+      row: row,
+      photos: normalizePhotos(item),
+      name: item.name,
+      code: item.code,
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+      overBoard: false,
+      pointerId: e.pointerId,
+      captureEl: row,
+    };
+    bindDrag(e);
+  }
+
+  paletteList.addEventListener("pointerdown", onPalettePointerDown);
+
+  paletteList.addEventListener("click", function (e) {
+    if (stopped) return;
+    if (suppressClick) return;
+    var target = e.target;
+    if (!target || !target.closest) return;
+    var thumb = target.closest("img.planner-palette-thumb");
+    if (thumb) {
+      var thumbRow = thumb.closest("[data-palette-row]");
+      if (thumbRow) {
+        var photos = parsePhotosAttr(thumbRow);
+        if (photos.length > 1) {
+          var nameEl = thumbRow.querySelector(".planner-palette-name");
+          openGallery(photos, nameEl ? nameEl.textContent : "", 0);
+        }
+      }
+      return;
+    }
     var btn = target.closest("[data-palette-add]");
     if (!btn || btn.disabled) return;
     var id = Number(btn.getAttribute("data-palette-add"));
@@ -1200,6 +1521,84 @@
       if (e.target === dialog) {
         if (dialog.close) dialog.close();
         else dialog.removeAttribute("open");
+      }
+    });
+  }
+
+  // --------------------------------------------------------------- gallery
+
+  var gallery = { photos: [], index: 0, title: "" };
+
+  function renderGallery() {
+    if (!galleryImg) return;
+    galleryImg.src = gallery.photos[gallery.index] || "";
+    galleryImg.alt = gallery.title;
+    if (galleryTitle) galleryTitle.textContent = gallery.title;
+    if (galleryCount) {
+      var text = msg("gallery-count");
+      text = text.replace("{current}", String(gallery.index + 1));
+      text = text.replace("{total}", String(gallery.photos.length));
+      galleryCount.textContent = text;
+    }
+    if (galleryPrev) galleryPrev.disabled = gallery.photos.length < 2;
+    if (galleryNext) galleryNext.disabled = gallery.photos.length < 2;
+  }
+
+  function openGallery(photos, title, index) {
+    if (!galleryDialog || !galleryImg) return;
+    var list = cleanPhotos(photos);
+    if (list.length < 2) return;
+    gallery.photos = list;
+    gallery.title = title || "";
+    gallery.index = index || 0;
+    if (gallery.index < 0 || gallery.index >= list.length) gallery.index = 0;
+    renderGallery();
+    if (galleryDialog.showModal) {
+      if (!galleryDialog.open) galleryDialog.showModal();
+    } else {
+      galleryDialog.setAttribute("open", "");
+    }
+  }
+
+  function stepGallery(delta) {
+    if (gallery.photos.length < 2) return;
+    gallery.index = (gallery.index + delta + gallery.photos.length) % gallery.photos.length;
+    renderGallery();
+  }
+
+  function closeGallery() {
+    if (!galleryDialog) return;
+    if (galleryDialog.close) galleryDialog.close();
+    else galleryDialog.removeAttribute("open");
+  }
+
+  if (galleryDialog) {
+    if (galleryClose) {
+      galleryClose.addEventListener("click", closeGallery);
+    }
+    if (galleryPrev) {
+      galleryPrev.addEventListener("click", function () {
+        stepGallery(-1);
+      });
+    }
+    if (galleryNext) {
+      galleryNext.addEventListener("click", function () {
+        stepGallery(1);
+      });
+    }
+    galleryDialog.addEventListener("click", function (e) {
+      if (e.target === galleryDialog) closeGallery();
+    });
+    galleryDialog.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        stepGallery(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        stepGallery(1);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closeGallery();
       }
     });
   }
