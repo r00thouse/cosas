@@ -12,5 +12,6 @@ import * as m9 from "./009_members.js";
 import * as m10 from "./010_photo_position.js";
 import * as m11 from "./011_events.js";
 import * as m12 from "./012_planner.js";
+import * as m13 from "./013_planner_last.js";
 
-export default [m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12].sort((a, b) => a.version - b.version);
+export default [m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13].sort((a, b) => a.version - b.version);

@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { makeT } from "../../i18n.js";
-import { layout, registerPage, photoPanel, listPage, tokensPage } from "../../views.js";
+import { layout, registerPage, photoPanel, listPage, tokensPage, plannerPage } from "../../views.js";
 
 const ctx = (lang = "es") => ({
   t: makeT(lang), lang, session: { name: "a", role: "admin" }, member: true, admin: true, csrf: "x",
@@ -24,6 +24,16 @@ test("the header nav is a menu button with options grouped by category (§8.10)"
   assert.match(reader, /aria-current="page">Events</);
   assert.doesNotMatch(reader, /nav-add|\/codes|\/export\.csv|\/leases|\/audit|\/admin\/tokens/);
   assert.match(reader, /Inventory<\/p>[\s\S]*href="\/planner"[\s\S]*Events and loans<\/p>/);
+});
+
+test("the planner toolbar and saved-plan rows both offer Open", () => {
+  const doc = String(plannerPage(ctx("en"), {
+    plan: null,
+    plans: [{ id: 4, name: "Taller", box_count: 1, item_count: 2, updated_at: "2026-01-01T00:00:00.000Z" }],
+    palette: [],
+  }));
+  assert.match(doc, /<button type="button" data-planner-open>Open<\/button>/);
+  assert.match(doc, /class="button planner-plan-open" href="\/planner\/4">Open<\/a>/);
 });
 
 test("photo fields offer the rear camera and the file picker, both as name=photo (§8.8)", () => {

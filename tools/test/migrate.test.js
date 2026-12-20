@@ -19,6 +19,8 @@ import * as m8 from "../../db/migrations/008_kiosk_scope.js";
 import * as m9 from "../../db/migrations/009_members.js";
 import * as m10 from "../../db/migrations/010_photo_position.js";
 import * as m11 from "../../db/migrations/011_events.js";
+import * as m12 from "../../db/migrations/012_planner.js";
+import * as m13 from "../../db/migrations/013_planner_last.js";
 
 test("004 moves items.photo into item_photos without losing a row", () => {
   const dir = mkdtempSync(join(tmpdir(), "cosas-migrate-"));
@@ -42,7 +44,7 @@ test("004 moves items.photo into item_photos without losing a row", () => {
       [{ item_id: 1, name: "7-0123456789ab.jpg" }],
       "the photo row moved and the empty one stayed empty",
     );
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 12);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 13);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -67,7 +69,7 @@ test("005 adds thanks_to and for_sale to an existing database with safe defaults
     const row = db.prepare("SELECT thanks_to, for_sale FROM items WHERE code = ?").get("2h00000000000001");
     assert.equal(row.thanks_to, "", "existing rows have no one to thank");
     assert.equal(row.for_sale, 0, "existing rows are not on offer");
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 12);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 13);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -102,7 +104,7 @@ test("010 gives existing photos a 1-based position without changing their order"
       ],
       "each item starts at 1 and keeps its old insertion order",
     );
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 12);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 13);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -129,7 +131,7 @@ test("006 adds an empty api_tokens table without touching items", () => {
     );
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM api_tokens").get().n, 0, "no tokens are invented");
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM items").get().n, 1, "existing items survive");
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 12);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 13);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -148,7 +150,7 @@ test("011 adds events and event_items without touching existing items", () => {
     old.close();
 
     const db = openDb(path);
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 12);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 13);
     assert.deepEqual(
       db.prepare("PRAGMA table_info(events)").all().map((c) => c.name),
       ["id", "name", "place", "starts_at", "ends_at", "notes", "state", "check_started_at",
@@ -176,12 +178,40 @@ test("012 adds planner tables without touching existing items", () => {
     old.close();
 
     const db = openDb(path);
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 12);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 13);
     assert.ok(db.prepare("PRAGMA table_info(plans)").all().some((c) => c.name === "revision"));
     assert.ok(db.prepare("PRAGMA table_info(plan_boxes)").all().some((c) => c.name === "label"));
     assert.ok(db.prepare("PRAGMA table_info(plan_items)").all().some((c) => c.name === "box_id"));
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM items").get().n, 1, "existing items survive");
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM plans").get().n, 0, "no plans are invented");
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("013 remembers a member's last plan and clears it when the plan is deleted", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cosas-migrate-"));
+  const path = join(dir, "old.db");
+  try {
+    const old = new DatabaseSync(path);
+    for (const m of [m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12]) m.up(old);
+    old.exec("PRAGMA user_version = 12");
+    old.exec(`INSERT INTO members (id, sub, username, display_name, last_login_at, created_at, updated_at)
+              VALUES (1, 'sub-1', 'uno', 'Uno', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`);
+    old.exec(`INSERT INTO plans (id, name, revision, created_at, updated_at)
+              VALUES (5, 'Taller', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`);
+    old.close();
+
+    const db = openDb(path);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 13);
+    assert.ok(db.prepare("PRAGMA table_info(members)").all().some((c) => c.name === "last_plan_id"));
+    const member = db.prepare("SELECT * FROM members WHERE sub = 'sub-1'").get();
+    assert.equal(member.display_name, "Uno", "existing member survives");
+    assert.equal(member.last_plan_id, null, "no plan was invented");
+    db.prepare("UPDATE members SET last_plan_id = 5 WHERE sub = 'sub-1'").run();
+    db.prepare("DELETE FROM plans WHERE id = 5").run();
+    assert.equal(db.prepare("SELECT last_plan_id FROM members WHERE sub = 'sub-1'").get().last_plan_id, null, "deleting the plan clears the pointer");
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

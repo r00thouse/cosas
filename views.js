@@ -1511,9 +1511,12 @@ function plannerPaletteMarkup(c, items, onPlanIds) {
 function plannerPlanListMarkup(c, plans) {
   const { t } = c;
   if (!plans.length) return html`<li class="planner-plans-empty">${t("planner.no_plans")}</li>`;
-  return plans.map((p) => html`<li>
-  <a href="/planner/${p.id}">${p.name}</a>
-  <span class="planner-plan-meta">${t("planner.plan_counts", { boxes: p.box_count || 0, items: p.item_count || 0 })} · ${t("planner.plan_updated", { when: p.updated_label || formatDateTime(c.lang, p.updated_at) })}</span>
+  return plans.map((p) => html`<li class="planner-plan-row">
+  <div class="planner-plan-info">
+    <a class="planner-plan-name" href="/planner/${p.id}">${p.name}</a>
+    <span class="planner-plan-meta">${t("planner.plan_counts", { boxes: p.box_count || 0, items: p.item_count || 0 })} · ${t("planner.plan_updated", { when: p.updated_label || formatDateTime(c.lang, p.updated_at) })}</span>
+  </div>
+  <a class="button planner-plan-open" href="/planner/${p.id}">${t("planner.open")}</a>
 </li>`);
 }
 
@@ -1551,6 +1554,7 @@ export function plannerPage(c, { plan = null, plans = [], palette = [] }) {
     ["plan-counts", t("planner.plan_counts")],
     ["plan-updated", t("planner.plan_updated")],
     ["no-plans", t("planner.no_plans")],
+    ["open", t("planner.open")],
     ["gallery-view", t("planner.gallery_view")],
     ["gallery-prev", t("planner.gallery_prev")],
     ["gallery-next", t("planner.gallery_next")],

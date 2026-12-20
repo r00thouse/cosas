@@ -706,6 +706,11 @@ export function createApp(cfg, { db, oidc, storage: providedStorage, now = () =>
   }
 
   async function handlePlanner(req, res, session) {
+    const lastId = session && session.sub ? store.lastPlanId(session.sub) : null;
+    if (lastId && store.plannerPlan(lastId)) {
+      redirect(res, `/planner/${lastId}`);
+      return;
+    }
     const c = ctxFor(req, session);
     const [palette] = await Promise.all([plannerPalette(c)]);
     sendHtml(req, res, 200, V.plannerPage(c, {
@@ -719,6 +724,7 @@ export function createApp(cfg, { db, oidc, storage: providedStorage, now = () =>
     const plan = store.plannerPlan(id);
     const c = ctxFor(req, session);
     if (!plan) return sendHtml(req, res, 404, V.plannerMissingPage(c));
+    store.setLastPlan(session.sub, plan.id);
     const [state, palette] = await Promise.all([plannerState(c, plan), plannerPalette(c)]);
     sendHtml(req, res, 200, V.plannerPage(c, {
       plan: state,
@@ -730,7 +736,9 @@ export function createApp(cfg, { db, oidc, storage: providedStorage, now = () =>
   async function postPlannerNew(req, res, session, { form, wantsJson }) {
     const c = ctxFor(req, session);
     const name = String(form.name ?? "").trim().slice(0, 120) || c.t("planner.untitled");
-    const plan = await plannerState(c, store.createPlan(name));
+    const created = store.createPlan(name);
+    store.setLastPlan(session.sub, created.id);
+    const plan = await plannerState(c, created);
     if (wantsJson) return sendJson(req, res, 200, { ok: true, plan });
     redirect(res, `/planner/${plan.id}`);
   }

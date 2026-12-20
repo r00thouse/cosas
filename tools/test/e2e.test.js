@@ -1690,6 +1690,9 @@ test("planner: a member builds a plan with autosaves and stale writes are refuse
   const plan = JSON.parse(created.text).plan;
   assert.equal(plan.name, "Feria");
   assert.equal(plan.revision, 1);
+  const afterCreate = await member("/planner");
+  assert.equal(afterCreate.status, 302, "/planner reopens the last plan");
+  assert.equal(afterCreate.headers.get("location"), `/planner/${plan.id}`);
 
   const mutate = (payload) => member("/planner/api/mutate", form({ _csrf: csrf, payload: JSON.stringify(payload) }));
   let res = await mutate({ plan_id: plan.id, revision: plan.revision, action: "add_box", input: { label: "Mesa 1", x: 100, y: 100 } });
@@ -1715,13 +1718,28 @@ test("planner: a member builds a plan with autosaves and stale writes are refuse
   assert.match(detail.text, /Monitor de taller/);
   assert.match(detail.text, /class="planner-card-photo planner-photo-gallery"/, "the card photo opens the gallery");
   assert.match(detail.text, /data-photos="\[/, "the card carries all its photo URLs");
+  assert.match(detail.text, /data-planner-open/, "the toolbar keeps its Open button");
+  assert.match(detail.text, /class="button planner-plan-open" href="\/planner\/\d+">Open</, "each saved plan has an Open button");
   const plans = JSON.parse((await member("/planner/api/plans")).text).plans;
   assert.ok(plans.some((p) => p.id === plan.id && p.item_count === 1));
+
+  const second = JSON.parse((await member("/planner/new", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+    body: new URLSearchParams({ _csrf: csrf, name: "Otro" }).toString(),
+  })).text).plan;
+  assert.equal((await member("/planner")).headers.get("location"), `/planner/${second.id}`, "creating a plan makes it the last one");
+  assert.equal((await member(`/planner/${plan.id}`)).status, 200);
+  assert.equal((await member("/planner")).headers.get("location"), `/planner/${plan.id}`, "opening a plan makes it the last one");
+  assert.equal((await admin("/planner")).status, 200, "the last plan is remembered per member");
 
   res = await mutate({ plan_id: plan.id, revision: state.revision, action: "delete_plan", input: {} });
   assert.equal(res.status, 200);
   assert.equal(JSON.parse(res.text).deleted, true);
   assert.equal((await member(`/planner/${plan.id}`)).status, 404);
+  const afterDelete = await member("/planner");
+  assert.equal(afterDelete.status, 200, "a deleted last plan falls back to the empty planner");
+  assert.match(afterDelete.text, /data-planner-app/);
   res = await mutate({ plan_id: plan.id, revision: state.revision + 1, action: "rename_plan", input: { name: "Old" } });
   assert.equal(res.status, 410, "a deleted plan reports gone, not stale");
 });

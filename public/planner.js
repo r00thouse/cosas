@@ -1471,16 +1471,26 @@
     for (var i = 0; i < plans.length; i++) {
       var p = plans[i];
       var row = document.createElement("li");
+      row.className = "planner-plan-row";
+      var info = document.createElement("div");
+      info.className = "planner-plan-info";
       var a = document.createElement("a");
+      a.className = "planner-plan-name";
       a.href = "/planner/" + p.id;
       a.textContent = p.name;
-      row.appendChild(a);
+      info.appendChild(a);
       var meta = document.createElement("span");
       meta.className = "planner-plan-meta";
       var counts = p.counts_label || "";
       var updated = p.updated_label || p.updated_at || "";
       meta.textContent = counts + (counts && updated ? " · " : "") + updated;
-      row.appendChild(meta);
+      info.appendChild(meta);
+      row.appendChild(info);
+      var open = document.createElement("a");
+      open.className = "button planner-plan-open";
+      open.href = "/planner/" + p.id;
+      open.textContent = msg("open");
+      row.appendChild(open);
       planListEl.appendChild(row);
     }
   }

@@ -57,6 +57,24 @@ test("a plan creates, autosaves with revision checks and deletes", () => {
   } finally { done(); }
 });
 
+test("members remember their last opened plan and deletion clears it", () => {
+  const { store, done } = fresh();
+  try {
+    store.upsertMember({ sub: "member-1", displayName: "Uno" });
+    const first = store.createPlan("Uno");
+    const second = store.createPlan("Dos");
+    store.setLastPlan("member-1", first.id);
+    assert.equal(store.lastPlanId("member-1"), first.id);
+    store.setLastPlan("member-1", second.id);
+    assert.equal(store.lastPlanId("member-1"), second.id);
+    assert.equal(store.lastPlanId("missing"), null);
+    store.setLastPlan("member-1", 99999);
+    assert.equal(store.lastPlanId("member-1"), second.id, "unknown plans do not replace the pointer");
+    store.plannerMutate(second.id, second.revision, "delete_plan");
+    assert.equal(store.lastPlanId("member-1"), null, "deleting the plan clears the pointer");
+  } finally { done(); }
+});
+
 test("boxes clamp to the board and carry their cards when moved", () => {
   const { store, done } = fresh();
   try {

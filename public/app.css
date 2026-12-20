@@ -930,6 +930,9 @@ nav .whoami .role-member { color: var(--muted); }
 .planner-plan-list li { padding: 0.6rem 0.9rem; border-bottom: 1px solid var(--line); }
 .planner-plan-list li:last-child { border-bottom: 0; }
 .planner-plan-list a { font-weight: 600; }
+.planner-plan-row { display: flex; align-items: center; justify-content: space-between; }
+.planner-plan-info { flex: 1 1 auto; min-width: 0; }
+.planner-plan-open { flex: 0 0 auto; margin-left: 0.75rem; white-space: nowrap; font-weight: 400; }
 .planner-plan-meta { display: block; color: var(--muted); font-size: 0.8rem; }
 .planner-plans-empty { color: var(--muted); }
 

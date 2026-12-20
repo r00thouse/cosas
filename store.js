@@ -75,6 +75,7 @@ export function createStore(db, { log } = {}) {
     memberById: db.prepare("SELECT * FROM members WHERE id = ?"),
     memberBySub: db.prepare("SELECT * FROM members WHERE sub = ?"),
     touchMember: db.prepare("UPDATE members SET last_login_at = ?, updated_at = ? WHERE sub = ?"),
+    setLastPlan: db.prepare("UPDATE members SET last_plan_id = ? WHERE sub = ?"),
     // Events (§8.14a).
     insertEvent: db.prepare(`INSERT INTO events
       (name, place, starts_at, ends_at, notes, state, created_by, created_at, updated_at)
@@ -948,6 +949,22 @@ export function createStore(db, { log } = {}) {
     return stmt.memberBySub.get(key) || null;
   }
 
+  /** Remember the last plan a member opened (`/planner` returns to it). */
+  function setLastPlan(sub, planId) {
+    const key = String(sub ?? "").trim();
+    if (!key) return;
+    const plan = stmt.planById.get(Number(planId));
+    if (!plan) return;
+    stmt.setLastPlan.run(plan.id, key);
+  }
+
+  const lastPlanId = (sub) => {
+    const key = String(sub ?? "").trim();
+    if (!key) return null;
+    const member = stmt.memberBySub.get(key);
+    return member && member.last_plan_id ? member.last_plan_id : null;
+  };
+
   /** One page of members (§8.15), name order; `q` matches name or username. */
   function listMembers(opts = {}) {
     const where = [];
@@ -1147,6 +1164,7 @@ export function createStore(db, { log } = {}) {
         if (!name) throw new Conflict("name_required");
         db.prepare("UPDATE plans SET name = ? WHERE id = ?").run(name, planId);
       } else if (action === "delete_plan") {
+        db.prepare("UPDATE members SET last_plan_id = NULL WHERE last_plan_id = ?").run(planId);
         db.prepare("DELETE FROM plan_items WHERE plan_id = ?").run(planId);
         db.prepare("DELETE FROM plan_boxes WHERE plan_id = ?").run(planId);
         db.prepare("DELETE FROM plans WHERE id = ?").run(planId);
@@ -1239,6 +1257,8 @@ export function createStore(db, { log } = {}) {
     // Members (§8.15).
     upsertMember,
     touchMember,
+    setLastPlan,
+    lastPlanId,
     memberById,
     memberBySub,
     listMembers,
